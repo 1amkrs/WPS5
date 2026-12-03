@@ -41,4 +41,22 @@ router.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'wps5-store-api' });
 });
 
+router.get('/steam-search', async (req, res) => {
+  try {
+    const term = String(req.query.term || '').trim();
+    const l = String(req.query.l || 'english').trim();
+    if (!term) return res.json({ total: 0, items: [] });
+    const url = `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(term)}&l=${encodeURIComponent(l)}&cc=US`;
+    const upstream = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'WPS5-Launcher/1.1.7' },
+    });
+    if (!upstream.ok) return res.status(upstream.status).json({ total: 0, items: [] });
+    const data = await upstream.json();
+    res.json(data);
+  } catch (error) {
+    console.error('[StoreRoute] Steam search proxy error:', error?.message || error);
+    res.json({ total: 0, items: [] });
+  }
+});
+
 export default router;

@@ -32,6 +32,7 @@ import Animated, { cancelAnimation, Easing, Extrapolation, FadeIn, FadeInDown, F
 import DeleteConfirmView from '@/components/DeleteConfirmView';
 import DownloadsView from '@/components/DownloadsView';
 import FloatingSystemNav from '@/components/FloatingSystemNav';
+import { useStoreDownloads } from '@/hooks/useStoreDownloads';
 import GameContextMenu from '@/components/GameContextMenu';
 import GameDetailView from '@/components/GameDetailView';
 import LibraryGrid, { LibraryGridHandle } from '@/components/LibraryGrid';
@@ -660,12 +661,16 @@ export default function ConsoleHome() {
     loadingEpic: _loadingEpic,
     loadingXbox: _loadingXbox,
     wishlistDeals: _wishlistDeals,
-    steamDownloads: _steamDownloads,
+    steamDownloads,
     downloadsByAppId,
     downloadingSteamGames,
     isSteamTrackedGame,
     getEffectiveSteamGames,
   } = useSteamSync({ activeUser, games: _gamesForSteam, t, language, libraryTab });
+
+  const { activeDownloads: storeActiveDownloads } = useStoreDownloads();
+  const activeDownloadsBadgeCount =
+    steamDownloads.length + storeActiveDownloads.filter((d) => d.status === 'downloading').length;
 
   // -- useLibrary ------------------------------------------------------------
   const GAMES_LIMIT = 10;
@@ -757,7 +762,6 @@ export default function ConsoleHome() {
   const [isFriendsCardOpen, setIsFriendsCardOpen] = useState(false);
   const [isNotificationsCardOpen, setIsNotificationsCardOpen] = useState(false);
   const [isMusicCardOpen, setIsMusicCardOpen] = useState(false);
-  const [isDownloadsCardOpen, setIsDownloadsCardOpen] = useState(false);
   const [isSoundCardOpen, setIsSoundCardOpen] = useState(false);
 
   // Declaraciones anticipadas necesarias por useFocusNavigation antes de su llamada
@@ -1244,10 +1248,13 @@ export default function ConsoleHome() {
     opacity: interpolate(presentationAnim.value, [0, 1], [1, 0]),
     transform: [{ translateY: interpolate(presentationAnim.value, [0, 1], [0, 100]) }],
   }));
-  const presentationToolbarStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(presentationAnim.value, [0, 1], [topBarMiniStyle.opacity, 0]),
-    transform: [{ translateY: interpolate(presentationAnim.value, [0, 1], [0, -40]) }],
-  }));
+  const presentationToolbarStyle = useAnimatedStyle(() => {
+    const miniOpacity = Math.max(gamePanelFocusAnim.value, welcomeWidgetsFocusAnim.value);
+    return {
+      opacity: interpolate(presentationAnim.value, [0, 1], [miniOpacity, 0]),
+      transform: [{ translateY: interpolate(presentationAnim.value, [0, 1], [0, -40]) }],
+    };
+  });
 
   useEffect(() => {
     if (Platform.OS === 'web') {
@@ -3211,6 +3218,28 @@ export default function ConsoleHome() {
                   size={22}
                   color={focusArea === 'header_avatar' && focusIndex === 2 ? '#000' : '#FFF'}
                 />
+                {activeDownloadsBadgeCount > 0 && (
+                  <View
+                    style={{
+                      position: 'absolute',
+                      top: -3,
+                      right: -4,
+                      minWidth: 16,
+                      height: 16,
+                      borderRadius: 8,
+                      paddingHorizontal: 4,
+                      backgroundColor: '#0070D1',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      borderWidth: 1.5,
+                      borderColor: '#050811',
+                    }}
+                  >
+                    <Text style={{ color: '#FFF', fontSize: 10, fontFamily: 'SSTBold' }}>
+                      {activeDownloadsBadgeCount > 9 ? '9+' : activeDownloadsBadgeCount}
+                    </Text>
+                  </View>
+                )}
               </TouchableOpacity>
             </RadarFocusWrapper>
 
@@ -3228,7 +3257,15 @@ export default function ConsoleHome() {
                 >
                   {activeUser?.avatar ? (
                     <Image
-                      source={{ uri: (activeUser?.settings?.useSteamAvatar && activeUser?.steamAvatarUrl) ? activeUser.steamAvatarUrl : ((activeUser as any).avatarBase64 || activeUser.avatar) }}
+                      source={
+                        (activeUser?.settings?.useSteamAvatar && activeUser?.steamAvatarUrl)
+                          ? { uri: activeUser.steamAvatarUrl }
+                          : (activeUser as any).avatarBase64
+                            ? { uri: (activeUser as any).avatarBase64 }
+                            : activeUser.avatar === 'assets/images/userDefault.jpeg'
+                              ? require('@/assets/images/userDefault.jpeg')
+                              : { uri: activeUser.avatar }
+                      }
                       style={styles.avatar}
                       contentFit="cover"
                     />
@@ -3552,8 +3589,6 @@ export default function ConsoleHome() {
         onNotificationsOpenChange={setIsNotificationsCardOpen}
         isMusicOpen={isMusicCardOpen}
         onMusicOpenChange={setIsMusicCardOpen}
-        isDownloadsOpen={isDownloadsCardOpen}
-        onDownloadsOpenChange={setIsDownloadsCardOpen}
         isSoundOpen={isSoundCardOpen}
         onSoundOpenChange={setIsSoundCardOpen}
       />
@@ -3898,7 +3933,15 @@ export default function ConsoleHome() {
                 <View style={styles.modalAvatarContainer}>
                   {activeUser?.avatar ? (
                     <Image
-                      source={{ uri: (activeUser?.settings?.useSteamAvatar && activeUser?.steamAvatarUrl) ? activeUser.steamAvatarUrl : ((activeUser as any).avatarBase64 || activeUser.avatar) }}
+                      source={
+                        (activeUser?.settings?.useSteamAvatar && activeUser?.steamAvatarUrl)
+                          ? { uri: activeUser.steamAvatarUrl }
+                          : (activeUser as any).avatarBase64
+                            ? { uri: (activeUser as any).avatarBase64 }
+                            : activeUser.avatar === 'assets/images/userDefault.jpeg'
+                              ? require('@/assets/images/userDefault.jpeg')
+                              : { uri: activeUser.avatar }
+                      }
                       style={styles.modalAvatar}
                       contentFit="contain"
                     />

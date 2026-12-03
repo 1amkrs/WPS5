@@ -99,8 +99,14 @@ const buildThumbnailUrl = (body: PartnerEventBody | undefined): string | undefin
 export const searchSteamAppId = async (gameName: string, language: Language = 'en'): Promise<number | null> => {
   try {
     const encoded = encodeURIComponent(gameName);
+    const isPlainBrowser = typeof window !== 'undefined' && !(window as any).electronAPI;
+    const storeApiBase =
+      (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_STORE_API_URL) ||
+      'http://localhost:3000';
     const response = await fetch(
-      `https://store.steampowered.com/api/storesearch/?term=${encoded}&l=${STEAM_API_LANG[language]}&cc=US`
+      isPlainBrowser
+        ? `${storeApiBase}/api/store/steam-search?term=${encoded}&l=${encodeURIComponent(STEAM_API_LANG[language])}`
+        : `https://store.steampowered.com/api/storesearch/?term=${encoded}&l=${STEAM_API_LANG[language]}&cc=US`
     );
     if (!response.ok) return null;
     const data = await response.json();

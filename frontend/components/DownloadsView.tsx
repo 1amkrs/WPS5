@@ -25,6 +25,7 @@ import { useStoreDownloads, type StoreDownloadItem } from '@/hooks/useStoreDownl
 import { fetchAggregatedGameMetadata } from '@/services/metadataAggregator';
 
 type DownloadFilter = 'all' | 'active' | 'completed' | 'issues';
+type FocusZone = 'header' | 'tabs' | 'list' | 'empty';
 
 interface DownloadsViewProps {
   visible: boolean;
@@ -32,6 +33,8 @@ interface DownloadsViewProps {
   onOpenStoreSettings?: () => void;
   onOpenStore?: () => void;
 }
+
+const FILTER_ORDER: DownloadFilter[] = ['all', 'active', 'completed', 'issues'];
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
@@ -72,8 +75,8 @@ async function openUriExternally(url: string) {
   if (!url) return;
   try {
     if (Platform.OS === 'web' && (window as any).electronAPI?.openExternalUrl) {
-      await (window as any).electronAPI.openExternalUrl(url);
-      return;
+      const res = await (window as any).electronAPI.openExternalUrl(url);
+      if (res?.success) return;
     }
   } catch {
     // fallback below
@@ -107,12 +110,28 @@ export default function DownloadsView({
     resumeDownload,
     cancelDownload,
     removeDownload,
+    prepareDownload,
     openFolder,
     selectDownloadDir,
   } = useStoreDownloads();
 
   const [filter, setFilter] = useState<DownloadFilter>('all');
   const [addingId, setAddingId] = useState<string | null>(null);
+  const [preparingId, setPreparingId] = useState<string | null>(null);
+
+  const [focusZone, setFocusZone] = useState<FocusZone>('tabs');
+  const [headerIdx, setHeaderIdx] = useState(0); // 0=Change Folder, 1=Store & Download Settings
+  const [listRowIdx, setListRowIdx] = useState(0);
+  const [listColIdx, setListColIdx] = useState(0);
+  const [emptyIdx, setEmptyIdx] = useState(0); // 0=Browse Store, 1=Configure Sources
+
+  const headerMaxIdx = onOpenStoreSettings ? 1 : 0;
+  const emptyActions = useMemo(() => {
+    const acts: Array<'store' | 'settings'> = [];
+    if (onOpenStore) acts.push('store');
+    if (onOpenStoreSettings) acts.push('settings');
+    return acts;
+  }, [onOpenStore, onOpenStoreSettings]);
 
   const storeQueuedOrDownloading = useMemo(
     () => storeActive.filter((d) => d.status === 'downloading' || d.status === 'paused'),
@@ -141,7 +160,6 @@ export default function DownloadsView({
     if (filter === 'active') return storeQueuedOrDownloading;
     if (filter === 'completed') return storeCompleted;
     if (filter === 'issues') return storeIssues;
-    // 'all': active/paused first, then issues, then completed
     const activeNonError = storeActive.filter((d) => d.status !== 'error');
     const seen = new Set<string>();
     const combined: StoreDownloadItem[] = [];
@@ -156,34 +174,77 @@ export default function DownloadsView({
     return combined;
   }, [filter, storeActive, storeQueuedOrDownloading, storeCompleted, storeIssues]);
 
-  const hasAnyRows = visibleSteamActive.length > 0 || visibleSteamCompleted.length > 0 || visibleStoreRows.length > 0;
+  const totalRows = visibleSteamActive.length + visibleStoreRows.length + visibleSteamCompleted.length;
+  const hasAnyRows = totalRows > 0;
 
   useEffect(() => {
-    if (!visible || Platform.OS !== 'web') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === 'b' || e.key === 'B') {
-        e.preventDefault();
-        e.stopPropagation();
-        soundService.playBack?.();
-        onClose();
-      } else if (e.key === 'ArrowRight') {
-        const order: DownloadFilter[] = ['all', 'active', 'completed', 'issues'];
-        setFilter((prev) => order[(order.indexOf(prev) + 1) % order.length]);
-        soundService.playNavigation?.();
-      } else if (e.key === 'ArrowLeft') {
-        const order: DownloadFilter[] = ['all', 'active', 'completed', 'issues'];
-        setFilter((prev) => order[(order.indexOf(prev) - 1 + order.length) % order.length]);
-        soundService.playNavigation?.();
+    if (visible) {
+      setFocusZone(hasAnyRows ? 'list' : emptyActions.length > 0 ? 'empty' : 'tabs');
+      setListRowIdx(0);
+      setListColIdx(0);
+      setEmptyIdx(0);
+    }
+  }, [visible]);
+
+  useEffect(() => {
+    if (listRowIdx >= totalRows && totalRows > 0) {
+      setListRowIdx(totalRows - 1);
+      setListColIdx(0);
+    }
+  }, [totalRows, listRowIdx]);
+
+  const getStoreRowActions = (dl: StoreDownloadItem) => {
+    if (dl.status === 'downloading') return ['pause', 'cancel'] as const;
+    if (dl.status === 'paused') return ['resume', 'cancel'] as const;
+    if (dl.status === 'error' || dl.status === 'cancelled') {
+      return dl.url ? (['retry', 'openLink', 'remove'] as const) : (['retry', 'remove'] as const);
+    }
+    return ['addToLibrary', 'prepare', 'openFolder', 'remove'] as const;
+  };
+
+  const getRowActionCount = (rowIdx: number): number => {
+    if (rowIdx < visibleSteamActive.length) return 0;
+    const storeIdx = rowIdx - visibleSteamActive.length;
+    if (storeIdx < visibleStoreRows.length) {
+      return getStoreRowActions(visibleStoreRows[storeIdx]).length;
+    }
+    return 1; // steamCompleted dismiss
+  };
+
+  const handlePrepare = async (dl: StoreDownloadItem) => {
+    if (preparingId === dl.id) return;
+    setPreparingId(dl.id);
+    try {
+      const res = await prepareDownload(dl.id);
+      if (res?.success) {
+        soundService.playActivation?.();
+        if (res.extracted && res.detectedExe) {
+          toastService.show('Archive extracted and executable detected');
+        } else if (res.detectedExe) {
+          toastService.show('Executable detected');
+        } else {
+          toastService.show('No standalone .exe found yet — open folder to inspect');
+        }
+      } else {
+        toastService.show(res?.error || 'Could not inspect download folder');
       }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [visible, onClose]);
+    } catch {
+      toastService.show('Could not prepare download');
+    } finally {
+      setPreparingId(null);
+    }
+  };
 
   const handleAddToLibrary = async (dl: StoreDownloadItem) => {
     if (addingId === dl.id) return;
     setAddingId(dl.id);
     try {
+      let launchPath = dl.launchPath || dl.destPath;
+      if (!dl.launchPath && Platform.OS === 'web' && (window as any).electronAPI?.prepareStoreDownload) {
+        const prep = await prepareDownload(dl.id);
+        if (prep?.success && prep.launchPath) launchPath = prep.launchPath;
+      }
+
       const meta = await fetchAggregatedGameMetadata({
         title: dl.title,
         steamAppId: dl.steamAppId ?? undefined,
@@ -193,7 +254,7 @@ export default function DownloadsView({
       });
       const appToSave: any = {
         title: dl.title,
-        path: dl.destPath,
+        path: launchPath,
         type: 'game',
         platform: 'PC',
         image: meta.image || dl.image || '',
@@ -222,13 +283,163 @@ export default function DownloadsView({
     }
   };
 
-  const renderSteamCard = (item: SteamDownloadItem) => {
+  useEffect(() => {
+    if (!visible || Platform.OS !== 'web') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'b' || e.key === 'B' || e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+        soundService.playBack?.();
+        onClose();
+        return;
+      }
+
+      if (e.key === 'q' || e.key === 'Q' || e.key === 'e' || e.key === 'E') {
+        e.preventDefault();
+        e.stopPropagation();
+        const dir = e.key === 'q' || e.key === 'Q' ? -1 : 1;
+        setFilter((prev) => FILTER_ORDER[(FILTER_ORDER.indexOf(prev) + dir + FILTER_ORDER.length) % FILTER_ORDER.length]);
+        soundService.playNavigation?.();
+        return;
+      }
+
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (focusZone === 'header') {
+          setHeaderIdx((p) => Math.min(p + 1, headerMaxIdx));
+        } else if (focusZone === 'tabs') {
+          setFilter((prev) => FILTER_ORDER[(FILTER_ORDER.indexOf(prev) + 1) % FILTER_ORDER.length]);
+        } else if (focusZone === 'empty' && emptyActions.length > 0) {
+          setEmptyIdx((p) => Math.min(p + 1, emptyActions.length - 1));
+        } else if (focusZone === 'list') {
+          const maxCol = Math.max(0, getRowActionCount(listRowIdx) - 1);
+          setListColIdx((p) => Math.min(p + 1, maxCol));
+        }
+        soundService.playNavigation?.();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (focusZone === 'header') {
+          setHeaderIdx((p) => Math.max(p - 1, 0));
+        } else if (focusZone === 'tabs') {
+          setFilter((prev) => FILTER_ORDER[(FILTER_ORDER.indexOf(prev) - 1 + FILTER_ORDER.length) % FILTER_ORDER.length]);
+        } else if (focusZone === 'empty') {
+          setEmptyIdx((p) => Math.max(p - 1, 0));
+        } else if (focusZone === 'list') {
+          setListColIdx((p) => Math.max(p - 1, 0));
+        }
+        soundService.playNavigation?.();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (focusZone === 'header') {
+          setFocusZone('tabs');
+        } else if (focusZone === 'tabs') {
+          if (hasAnyRows) {
+            setFocusZone('list');
+            setListRowIdx(0);
+            setListColIdx(0);
+          } else if (emptyActions.length > 0) {
+            setFocusZone('empty');
+            setEmptyIdx(0);
+          }
+        } else if (focusZone === 'list') {
+          if (listRowIdx < totalRows - 1) {
+            setListRowIdx((p) => p + 1);
+            setListColIdx(0);
+          }
+        }
+        soundService.playNavigation?.();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (focusZone === 'tabs') {
+          setFocusZone('header');
+        } else if (focusZone === 'empty') {
+          setFocusZone('tabs');
+        } else if (focusZone === 'list') {
+          if (listRowIdx > 0) {
+            setListRowIdx((p) => p - 1);
+            setListColIdx(0);
+          } else {
+            setFocusZone('tabs');
+          }
+        }
+        soundService.playNavigation?.();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (focusZone === 'header') {
+          if (headerIdx === 0) selectDownloadDir();
+          else if (headerIdx === 1 && onOpenStoreSettings) {
+            onClose();
+            onOpenStoreSettings();
+          }
+        } else if (focusZone === 'empty') {
+          const act = emptyActions[emptyIdx];
+          if (act === 'store' && onOpenStore) {
+            onClose();
+            onOpenStore();
+          } else if (act === 'settings' && onOpenStoreSettings) {
+            onClose();
+            onOpenStoreSettings();
+          }
+        } else if (focusZone === 'list') {
+          const storeIdx = listRowIdx - visibleSteamActive.length;
+          if (storeIdx >= 0 && storeIdx < visibleStoreRows.length) {
+            const dl = visibleStoreRows[storeIdx];
+            const actions = getStoreRowActions(dl);
+            const act = actions[Math.min(listColIdx, actions.length - 1)];
+            if (act === 'pause') pauseDownload(dl.id);
+            else if (act === 'resume' || act === 'retry') resumeDownload(dl.id);
+            else if (act === 'cancel') cancelDownload(dl.id);
+            else if (act === 'openLink' && dl.url) openUriExternally(dl.url);
+            else if (act === 'addToLibrary') handleAddToLibrary(dl);
+            else if (act === 'prepare') handlePrepare(dl);
+            else if (act === 'openFolder') openFolder(dl.id);
+            else if (act === 'remove') removeDownload(dl.id);
+          } else {
+            const steamDoneIdx = listRowIdx - visibleSteamActive.length - visibleStoreRows.length;
+            const steamDone = visibleSteamCompleted[steamDoneIdx];
+            if (steamDone) dismissSteamCompletion(steamDone.appId);
+          }
+        }
+        soundService.playActivation?.();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    visible,
+    onClose,
+    focusZone,
+    headerIdx,
+    headerMaxIdx,
+    listRowIdx,
+    listColIdx,
+    emptyIdx,
+    emptyActions,
+    hasAnyRows,
+    totalRows,
+    visibleSteamActive.length,
+    visibleStoreRows,
+    visibleSteamCompleted,
+    onOpenStore,
+    onOpenStoreSettings,
+  ]);
+
+  const renderSteamCard = (item: SteamDownloadItem, rowIndex: number) => {
     const bytesRemaining = Math.max(0, (item.bytesToDownload || 0) - (item.bytesDownloaded || 0));
     const speedBytesPerSec = item.downloadSpeed > 0 ? (item.downloadSpeed * 1_000_000) / 8 : 0;
     const eta = formatTimeRemaining(bytesRemaining, speedBytesPerSec);
+    const isRowFocused = focusZone === 'list' && listRowIdx === rowIndex;
 
     return (
-      <View key={`steam_${item.appId}`} style={[styles.rowCard, { padding: s(18), gap: s(18) }]}>
+      <View
+        key={`steam_${item.appId}`}
+        style={[styles.rowCard, isRowFocused && styles.rowCardFocused, { padding: s(18), gap: s(18) }]}
+      >
         <View style={[styles.thumbBox, styles.thumbFallback, { width: s(148), height: s(84) }]}>
           <Ionicons name="logo-steam" size={s(30)} color="rgba(255,255,255,0.65)" />
         </View>
@@ -266,13 +477,16 @@ export default function DownloadsView({
     );
   };
 
-  const renderStoreCard = (dl: StoreDownloadItem) => {
+  const renderStoreCard = (dl: StoreDownloadItem, rowIndex: number) => {
     const isDownloading = dl.status === 'downloading';
     const isPaused = dl.status === 'paused';
     const isCompleted = dl.status === 'completed';
     const isError = dl.status === 'error';
     const remaining = Math.max(0, (dl.totalBytes || 0) - (dl.bytesDownloaded || 0));
     const eta = isDownloading ? formatTimeRemaining(remaining, dl.speedBps) : '--';
+    const isRowFocused = focusZone === 'list' && listRowIdx === rowIndex;
+    const rowActions = getStoreRowActions(dl);
+    const colFocused = (actionName: string) => isRowFocused && rowActions[listColIdx] === actionName;
 
     const statusLabel = isDownloading
       ? 'DOWNLOADING'
@@ -292,8 +506,15 @@ export default function DownloadsView({
           ? styles.statusPaused
           : styles.statusError;
 
+    const displaySavedName = dl.launchPath
+      ? dl.launchPath.split(/[\\/]/).pop()
+      : dl.fileName || dl.folderPath;
+
     return (
-      <View key={dl.id} style={[styles.rowCard, { padding: s(18), gap: s(18) }]}>
+      <View
+        key={dl.id}
+        style={[styles.rowCard, isRowFocused && styles.rowCardFocused, { padding: s(18), gap: s(18) }]}
+      >
         {dl.image ? (
           <Image source={{ uri: dl.image }} style={[styles.thumbBox, { width: s(148), height: s(84) }]} contentFit="cover" />
         ) : (
@@ -333,7 +554,7 @@ export default function DownloadsView({
             ) : (
               <Text style={[styles.metaText, { fontSize: s(13) }]} numberOfLines={1}>
                 {isCompleted
-                  ? `${formatBytes(dl.totalBytes || dl.bytesDownloaded)} · Saved to ${dl.fileName || dl.folderPath}`
+                  ? `${formatBytes(dl.totalBytes || dl.bytesDownloaded)} · ${dl.launchPath ? `Executable: ${displaySavedName}` : `Saved: ${displaySavedName}`}`
                   : `${(dl.percent || 0).toFixed(1)}% · ${formatBytes(dl.bytesDownloaded)}${
                       dl.totalBytes > 0 ? ` / ${formatBytes(dl.totalBytes)}` : dl.fileSizeLabel ? ` (${dl.fileSizeLabel})` : ''
                     }${dl.speedBps > 0 ? ` · ${formatSpeedBps(dl.speedBps)}` : ''}${eta !== '--' ? ` · ${eta} left` : ''}`}
@@ -345,11 +566,17 @@ export default function DownloadsView({
         <View style={[styles.actionsCol, { gap: s(8) }]}>
           {isDownloading && (
             <>
-              <TouchableOpacity style={[styles.btnSecondary, { height: s(40), paddingHorizontal: s(14) }]} onPress={() => pauseDownload(dl.id)}>
+              <TouchableOpacity
+                style={[styles.btnSecondary, colFocused('pause') && styles.controlFocused, { height: s(40), paddingHorizontal: s(14) }]}
+                onPress={() => pauseDownload(dl.id)}
+              >
                 <Ionicons name="pause" size={s(16)} color="#FFF" />
                 <Text style={[styles.btnSecondaryText, { fontSize: s(13) }]}>Pause</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.btnDanger, { height: s(40), paddingHorizontal: s(14) }]} onPress={() => cancelDownload(dl.id)}>
+              <TouchableOpacity
+                style={[styles.btnDanger, colFocused('cancel') && styles.controlFocused, { height: s(40), paddingHorizontal: s(14) }]}
+                onPress={() => cancelDownload(dl.id)}
+              >
                 <Ionicons name="close" size={s(16)} color="#FF6B81" />
                 <Text style={[styles.btnDangerText, { fontSize: s(13) }]}>Cancel</Text>
               </TouchableOpacity>
@@ -358,11 +585,17 @@ export default function DownloadsView({
 
           {isPaused && (
             <>
-              <TouchableOpacity style={[styles.btnSecondary, { height: s(40), paddingHorizontal: s(14) }]} onPress={() => resumeDownload(dl.id)}>
+              <TouchableOpacity
+                style={[styles.btnSecondary, colFocused('resume') && styles.controlFocused, { height: s(40), paddingHorizontal: s(14) }]}
+                onPress={() => resumeDownload(dl.id)}
+              >
                 <Ionicons name="play" size={s(16)} color="#FFF" />
                 <Text style={[styles.btnSecondaryText, { fontSize: s(13) }]}>Resume</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.btnDanger, { height: s(40), paddingHorizontal: s(14) }]} onPress={() => cancelDownload(dl.id)}>
+              <TouchableOpacity
+                style={[styles.btnDanger, colFocused('cancel') && styles.controlFocused, { height: s(40), paddingHorizontal: s(14) }]}
+                onPress={() => cancelDownload(dl.id)}
+              >
                 <Ionicons name="close" size={s(16)} color="#FF6B81" />
                 <Text style={[styles.btnDangerText, { fontSize: s(13) }]}>Cancel</Text>
               </TouchableOpacity>
@@ -371,17 +604,26 @@ export default function DownloadsView({
 
           {(isError || dl.status === 'cancelled') && (
             <>
-              <TouchableOpacity style={[styles.btnSecondary, { height: s(40), paddingHorizontal: s(14) }]} onPress={() => resumeDownload(dl.id)}>
+              <TouchableOpacity
+                style={[styles.btnSecondary, colFocused('retry') && styles.controlFocused, { height: s(40), paddingHorizontal: s(14) }]}
+                onPress={() => resumeDownload(dl.id)}
+              >
                 <Ionicons name="refresh" size={s(16)} color="#FFF" />
                 <Text style={[styles.btnSecondaryText, { fontSize: s(13) }]}>Retry</Text>
               </TouchableOpacity>
               {dl.url ? (
-                <TouchableOpacity style={[styles.btnSecondary, { height: s(40), paddingHorizontal: s(14) }]} onPress={() => openUriExternally(dl.url)}>
+                <TouchableOpacity
+                  style={[styles.btnSecondary, colFocused('openLink') && styles.controlFocused, { height: s(40), paddingHorizontal: s(14) }]}
+                  onPress={() => openUriExternally(dl.url)}
+                >
                   <Ionicons name="open-outline" size={s(16)} color="#FFF" />
                   <Text style={[styles.btnSecondaryText, { fontSize: s(13) }]}>Open Link</Text>
                 </TouchableOpacity>
               ) : null}
-              <TouchableOpacity style={[styles.btnDanger, { height: s(40), paddingHorizontal: s(12) }]} onPress={() => removeDownload(dl.id)}>
+              <TouchableOpacity
+                style={[styles.btnDanger, colFocused('remove') && styles.controlFocused, { height: s(40), paddingHorizontal: s(12) }]}
+                onPress={() => removeDownload(dl.id)}
+              >
                 <Ionicons name="trash-outline" size={s(16)} color="#FF6B81" />
               </TouchableOpacity>
             </>
@@ -390,7 +632,7 @@ export default function DownloadsView({
           {isCompleted && (
             <>
               <TouchableOpacity
-                style={[styles.btnSecondary, { height: s(40), paddingHorizontal: s(14) }]}
+                style={[styles.btnSecondary, colFocused('addToLibrary') && styles.controlFocused, { height: s(40), paddingHorizontal: s(14) }]}
                 onPress={() => handleAddToLibrary(dl)}
                 disabled={addingId === dl.id}
               >
@@ -401,11 +643,31 @@ export default function DownloadsView({
                 )}
                 <Text style={[styles.btnSecondaryText, { fontSize: s(13) }]}>Add to Library</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.btnSecondary, { height: s(40), paddingHorizontal: s(14) }]} onPress={() => openFolder(dl.id)}>
+              <TouchableOpacity
+                style={[styles.btnSecondary, colFocused('prepare') && styles.controlFocused, { height: s(40), paddingHorizontal: s(14) }]}
+                onPress={() => handlePrepare(dl)}
+                disabled={preparingId === dl.id}
+              >
+                {preparingId === dl.id ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <Ionicons name="construct-outline" size={s(16)} color="#FFF" />
+                )}
+                <Text style={[styles.btnSecondaryText, { fontSize: s(13) }]}>
+                  {dl.launchPath ? 'Re-scan EXE' : 'Extract / EXE'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.btnSecondary, colFocused('openFolder') && styles.controlFocused, { height: s(40), paddingHorizontal: s(14) }]}
+                onPress={() => openFolder(dl.id)}
+              >
                 <Ionicons name="folder-open-outline" size={s(16)} color="#FFF" />
                 <Text style={[styles.btnSecondaryText, { fontSize: s(13) }]}>Folder</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.btnDanger, { height: s(40), paddingHorizontal: s(12) }]} onPress={() => removeDownload(dl.id)}>
+              <TouchableOpacity
+                style={[styles.btnDanger, colFocused('remove') && styles.controlFocused, { height: s(40), paddingHorizontal: s(12) }]}
+                onPress={() => removeDownload(dl.id)}
+              >
                 <Ionicons name="trash-outline" size={s(16)} color="#FF6B81" />
               </TouchableOpacity>
             </>
@@ -447,7 +709,11 @@ export default function DownloadsView({
 
           <View style={[styles.headerRight, { gap: s(10) }]}>
             <TouchableOpacity
-              style={[styles.btnSecondary, { height: s(42), paddingHorizontal: s(16) }]}
+              style={[
+                styles.btnSecondary,
+                focusZone === 'header' && headerIdx === 0 && styles.controlFocused,
+                { height: s(42), paddingHorizontal: s(16) },
+              ]}
               onPress={() => selectDownloadDir()}
             >
               <Ionicons name="folder-open-outline" size={s(17)} color="#FFF" />
@@ -456,7 +722,11 @@ export default function DownloadsView({
 
             {onOpenStoreSettings ? (
               <TouchableOpacity
-                style={[styles.btnSecondary, { height: s(42), paddingHorizontal: s(16) }]}
+                style={[
+                  styles.btnSecondary,
+                  focusZone === 'header' && headerIdx === 1 && styles.controlFocused,
+                  { height: s(42), paddingHorizontal: s(16) },
+                ]}
                 onPress={() => {
                   onClose();
                   onOpenStoreSettings();
@@ -478,14 +748,21 @@ export default function DownloadsView({
             { id: 'issues', label: `Issues (${counts.issues})`, icon: 'alert-circle-outline' },
           ] as Array<{ id: DownloadFilter; label: string; icon: keyof typeof Ionicons.glyphMap }>).map((tab) => {
             const active = filter === tab.id;
+            const tabCtrlFocused = focusZone === 'tabs' && active;
             return (
               <TouchableOpacity
                 key={tab.id}
                 onPress={() => {
                   setFilter(tab.id);
+                  setFocusZone('tabs');
                   soundService.playNavigation?.();
                 }}
-                style={[styles.tabPill, active && styles.tabPillActive, { height: s(38), paddingHorizontal: s(16) }]}
+                style={[
+                  styles.tabPill,
+                  active && styles.tabPillActive,
+                  tabCtrlFocused && styles.tabFocused,
+                  { height: s(38), paddingHorizontal: s(16) },
+                ]}
               >
                 <Ionicons name={tab.icon} size={s(15)} color={active ? '#0A0E1A' : 'rgba(255,255,255,0.75)'} />
                 <Text style={[styles.tabText, active && styles.tabTextActive, { fontSize: s(13) }]}>{tab.label}</Text>
@@ -512,7 +789,11 @@ export default function DownloadsView({
               <View style={{ flexDirection: 'row', gap: s(12), marginTop: s(22) }}>
                 {onOpenStore ? (
                   <TouchableOpacity
-                    style={[styles.btnSecondary, { height: s(44), paddingHorizontal: s(20) }]}
+                    style={[
+                      styles.btnSecondary,
+                      focusZone === 'empty' && emptyActions[emptyIdx] === 'store' && styles.controlFocused,
+                      { height: s(44), paddingHorizontal: s(20) },
+                    ]}
                     onPress={() => {
                       onClose();
                       onOpenStore();
@@ -524,7 +805,11 @@ export default function DownloadsView({
                 ) : null}
                 {onOpenStoreSettings ? (
                   <TouchableOpacity
-                    style={[styles.btnSecondary, { height: s(44), paddingHorizontal: s(20) }]}
+                    style={[
+                      styles.btnSecondary,
+                      focusZone === 'empty' && emptyActions[emptyIdx] === 'settings' && styles.controlFocused,
+                      { height: s(44), paddingHorizontal: s(20) },
+                    ]}
                     onPress={() => {
                       onClose();
                       onOpenStoreSettings();
@@ -538,30 +823,40 @@ export default function DownloadsView({
             </Animated.View>
           ) : (
             <>
-              {visibleSteamActive.map(renderSteamCard)}
-              {visibleStoreRows.map(renderStoreCard)}
-              {visibleSteamCompleted.map((item) => (
-                <View key={`steam_done_${item.appId}`} style={[styles.rowCard, { padding: s(18), gap: s(18) }]}>
-                  <View style={[styles.thumbBox, styles.thumbFallback, { width: s(148), height: s(84) }]}>
-                    <Ionicons name="checkmark-circle" size={s(28)} color="#4CD964" />
-                  </View>
-                  <View style={{ flex: 1, gap: s(6) }}>
-                    <View style={styles.rowHeader}>
-                      <Text style={[styles.rowTitle, { fontSize: s(18) }]} numberOfLines={1}>{item.name}</Text>
-                      <View style={styles.badge}>
-                        <Text style={[styles.badgeText, { fontSize: s(11) }]}>STEAM</Text>
-                      </View>
-                      <View style={[styles.statusBadge, styles.statusDone]}>
-                        <Text style={[styles.statusBadgeText, { fontSize: s(11) }]}>COMPLETED</Text>
-                      </View>
+              {visibleSteamActive.map((item, idx) => renderSteamCard(item, idx))}
+              {visibleStoreRows.map((dl, idx) => renderStoreCard(dl, visibleSteamActive.length + idx))}
+              {visibleSteamCompleted.map((item, idx) => {
+                const rowIdx = visibleSteamActive.length + visibleStoreRows.length + idx;
+                const isRowFocused = focusZone === 'list' && listRowIdx === rowIdx;
+                return (
+                  <View
+                    key={`steam_done_${item.appId}`}
+                    style={[styles.rowCard, isRowFocused && styles.rowCardFocused, { padding: s(18), gap: s(18) }]}
+                  >
+                    <View style={[styles.thumbBox, styles.thumbFallback, { width: s(148), height: s(84) }]}>
+                      <Ionicons name="checkmark-circle" size={s(28)} color="#4CD964" />
                     </View>
-                    <Text style={[styles.metaText, { fontSize: s(13) }]}>Installed via Steam</Text>
+                    <View style={{ flex: 1, gap: s(6) }}>
+                      <View style={styles.rowHeader}>
+                        <Text style={[styles.rowTitle, { fontSize: s(18) }]} numberOfLines={1}>{item.name}</Text>
+                        <View style={styles.badge}>
+                          <Text style={[styles.badgeText, { fontSize: s(11) }]}>STEAM</Text>
+                        </View>
+                        <View style={[styles.statusBadge, styles.statusDone]}>
+                          <Text style={[styles.statusBadgeText, { fontSize: s(11) }]}>COMPLETED</Text>
+                        </View>
+                      </View>
+                      <Text style={[styles.metaText, { fontSize: s(13) }]}>Installed via Steam</Text>
+                    </View>
+                    <TouchableOpacity
+                      style={[styles.btnSecondary, isRowFocused && styles.controlFocused, { height: s(40), paddingHorizontal: s(14) }]}
+                      onPress={() => dismissSteamCompletion(item.appId)}
+                    >
+                      <Text style={[styles.btnSecondaryText, { fontSize: s(13) }]}>Dismiss</Text>
+                    </TouchableOpacity>
                   </View>
-                  <TouchableOpacity style={[styles.btnSecondary, { height: s(40), paddingHorizontal: s(14) }]} onPress={() => dismissSteamCompletion(item.appId)}>
-                    <Text style={[styles.btnSecondaryText, { fontSize: s(13) }]}>Dismiss</Text>
-                  </TouchableOpacity>
-                </View>
-              ))}
+                );
+              })}
             </>
           )}
         </ScrollView>
@@ -644,6 +939,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderColor: '#FFFFFF',
   },
+  tabFocused: {
+    borderWidth: 2,
+    borderColor: '#4fc3f7',
+  },
   tabText: {
     color: 'rgba(255,255,255,0.82)',
     fontFamily: 'SSTLight',
@@ -658,6 +957,10 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.04)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.1)',
+  },
+  rowCardFocused: {
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderColor: 'rgba(255,255,255,0.45)',
   },
   thumbBox: {
     backgroundColor: 'rgba(255,255,255,0.05)',
@@ -767,6 +1070,11 @@ const styles = StyleSheet.create({
   btnDangerText: {
     color: '#FF7A90',
     fontFamily: 'SSTLight',
+  },
+  controlFocused: {
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
   },
   emptyCard: {
     alignItems: 'center',

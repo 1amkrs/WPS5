@@ -97,8 +97,14 @@ export const fetchSteamMediaByName = async (gameName: string, language: Language
   const promise = (async () => {
     try {
       const encoded = encodeURIComponent(gameName);
+      const isPlainBrowser = typeof window !== 'undefined' && !(window as any).electronAPI;
+      const storeApiBase =
+        (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_STORE_API_URL) ||
+        'http://localhost:3000';
       const searchRes = await fetch(
-        `https://store.steampowered.com/api/storesearch/?term=${encoded}&l=${STEAM_API_LANG[language]}&cc=US`
+        isPlainBrowser
+          ? `${storeApiBase}/api/store/steam-search?term=${encoded}&l=${encodeURIComponent(STEAM_API_LANG[language])}`
+          : `https://store.steampowered.com/api/storesearch/?term=${encoded}&l=${STEAM_API_LANG[language]}&cc=US`
       );
       if (!searchRes.ok) return { items: [], appid: null };
       const searchData = await searchRes.json();

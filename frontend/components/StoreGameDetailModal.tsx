@@ -172,8 +172,12 @@ export default function StoreGameDetailModal({
     soundService.playActivation?.();
     try {
       if (Platform.OS === 'web' && (window as any).electronAPI?.openExternalUrl) {
-        await (window as any).electronAPI.openExternalUrl(uri);
-        toastService.show('Opened link in external app');
+        const res = await (window as any).electronAPI.openExternalUrl(uri);
+        if (res?.success) {
+          toastService.show('Opened link in external app');
+        } else {
+          toastService.show(res?.error || 'Could not open external link');
+        }
         return;
       }
     } catch {

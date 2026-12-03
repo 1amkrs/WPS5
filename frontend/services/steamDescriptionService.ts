@@ -111,11 +111,16 @@ export async function resolveAppId(name: string, language: Language): Promise<nu
     if (cached !== undefined) return cached;
 
     let sawNetworkError = false;
+    const isPlainBrowser = typeof window !== 'undefined' && !(window as any).electronAPI;
+    const storeApiBase =
+        (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_STORE_API_URL) ||
+        'http://localhost:3000';
     for (const q of queries) {
         try {
-            const res = await fetchWithTimeout(
-                `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(q)}&l=${STEAM_API_LANG[language]}&cc=US`
-            );
+            const url = isPlainBrowser
+                ? `${storeApiBase}/api/store/steam-search?term=${encodeURIComponent(q)}&l=${encodeURIComponent(STEAM_API_LANG[language])}`
+                : `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(q)}&l=${STEAM_API_LANG[language]}&cc=US`;
+            const res = await fetchWithTimeout(url);
             if (!res.ok) {
                 sawNetworkError = true;
                 continue;

@@ -604,6 +604,83 @@ class StoreDownloadManager {
     return true;
   }
 
+  _collectExecutables(rootDir, maxDepth = 4) {
+    const found = [];
+    const IGNORED = /^(?:unins\d+|uninstall|setup|dxsetup|vcredist.*|ue\d*prereq.*|crashhandler.*|crashpad.*|unitycrashhandler.*|dotnetfx.*)\.exe$/i;
+    const walk = (dir, depth) => {
+      if (depth > maxDepth) return;
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          if (!/^_?(?:redist|commonredist|__macosx)$/i.test(ent.name)) {
+            walk(full, depth + 1);
+          }
+        } else if (ent.isFile() && /\.exe$/i.test(ent.name) && !IGNORED.test(ent.name)) {
+          try {
+            const st = fs.statSync(full);
+            found.push({ path: full, size: st.size, depth });
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+    walk(rootDir, 0);
+    found.sort((a, b) => (a.depth !== b.depth ? a.depth - b.depth : b.size - a.size));
+    return found[0]?.path || null;
+  }
+
+  async prepareDownloadForLibrary(id) {
+    const record = this.downloads.find((d) => d.id === id);
+    if (!record) return { success: false, error: 'Download not found' };
+
+    const targetDir = record.folderPath || (record.destPath ? path.dirname(record.destPath) : null);
+    if (!targetDir || !fs.existsSync(targetDir)) {
+      return { success: false, error: 'Download folder not found' };
+    }
+
+    let extracted = false;
+    let detectedExe = this._collectExecutables(targetDir);
+
+    if (!detectedExe && record.destPath && fs.existsSync(record.destPath) && /\.zip$/i.test(record.destPath)) {
+      const { execFile } = require('child_process');
+      const psEsc = (p) => String(p).replace(/'/g, "''");
+      await new Promise((resolve, reject) => {
+        execFile(
+          'powershell',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `Expand-Archive -LiteralPath '${psEsc(record.destPath)}' -DestinationPath '${psEsc(targetDir)}' -Force`,
+          ],
+          { windowsHide: true, timeout: 180000 },
+          (err) => (err ? reject(err) : resolve())
+        );
+      });
+      extracted = true;
+      detectedExe = this._collectExecutables(targetDir);
+    }
+
+    const launchPath = detectedExe || record.destPath;
+    record.launchPath = launchPath;
+    this.saveDownloads(true);
+    this.emit(true);
+
+    return {
+      success: true,
+      launchPath,
+      detectedExe: Boolean(detectedExe),
+      extracted,
+    };
+  }
+
   shutdown() {
     for (const id of Array.from(this.activeRequests.keys())) {
       this._abortActive(id);

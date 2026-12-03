@@ -27,7 +27,7 @@ import { useGamepadInput } from '@/hooks/useGamepadInput';
 import MusicExpandedCard from '@/components/MusicExpandedCard';
 import FriendsExpandedCard from '@/components/FriendsExpandedCard';
 import NotificationsExpandedCard from '@/components/NotificationsExpandedCard';
-import DownloadsExpandedCard from '@/components/DownloadsExpandedCard';
+import DownloadsView from '@/components/DownloadsView';
 import ConsoleNotificationsHost from '@/components/ConsoleNotificationsHost';
 import { useConsoleNotifications } from '@/hooks/useConsoleNotifications';
 
@@ -443,7 +443,7 @@ export default function OverlayScreen() {
                 anchorLeft={notificationsAnchor.left}
                 anchorTop={notificationsAnchor.top}
             />
-            <DownloadsExpandedCard isOpen={isDownloadsOpen} onClose={handleCloseDownloads} />
+            <DownloadsView visible={isDownloadsOpen} onClose={handleCloseDownloads} />
 
             {/* Notificaciones estilo consola (esquina superior del overlay) */}
             <ConsoleNotificationsHost />

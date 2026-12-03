@@ -27,6 +27,7 @@ export interface StoreDownloadItem {
   speedBps: number;
   status: StoreDownloadStatus;
   error?: string | null;
+  launchPath?: string | null;
   createdAt: number;
   completedAt?: number | null;
 }
@@ -79,6 +80,7 @@ export function useStoreDownloads() {
   const resumeDownload = useCallback(async (id: string) => api()?.resumeStoreDownload?.(id), []);
   const cancelDownload = useCallback(async (id: string) => api()?.cancelStoreDownload?.(id), []);
   const removeDownload = useCallback(async (id: string) => api()?.removeStoreDownload?.(id), []);
+  const prepareDownload = useCallback(async (id: string) => api()?.prepareStoreDownload?.(id), []);
   const openFolder = useCallback(async (id: string) => api()?.openStoreDownloadFolder?.(id), []);
   const selectDownloadDir = useCallback(async () => {
     const res = await api()?.selectStoreDownloadDir?.();
@@ -100,6 +102,7 @@ export function useStoreDownloads() {
     resumeDownload,
     cancelDownload,
     removeDownload,
+    prepareDownload,
     openFolder,
     selectDownloadDir,
   };

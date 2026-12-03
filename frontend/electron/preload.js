@@ -191,6 +191,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resumeStoreDownload: (id) => ipcRenderer.invoke('resume-store-download', id),
   cancelStoreDownload: (id) => ipcRenderer.invoke('cancel-store-download', id),
   removeStoreDownload: (id) => ipcRenderer.invoke('remove-store-download', id),
+  prepareStoreDownload: (id) => ipcRenderer.invoke('prepare-store-download', id),
   openStoreDownloadFolder: (id) => ipcRenderer.invoke('open-store-download-folder', id),
   selectStoreDownloadDir: () => ipcRenderer.invoke('select-store-download-dir'),
   onStoreDownloadUpdated: (callback) => {

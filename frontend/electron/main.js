@@ -2301,7 +2301,9 @@ function isHttpUrl(url) {
 function isCustomProtocolUrl(url) {
   if (typeof url !== 'string') return false;
   if (isHttpUrl(url)) return false;
-  return /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url);
+  const trimmed = url.trim();
+  if (/^(?:javascript|data|vbscript|file):/i.test(trimmed)) return false;
+  return /^[a-zA-Z][a-zA-Z0-9+.-]*:(?:\/\/|\?|\S)/.test(trimmed);
 }
 
 function isExternalUrl(url) {
@@ -5694,7 +5696,7 @@ app.whenReady().then(async () => {
   // IPC: Abrir carpeta de capturas
   ipcMain.handle('open-external-url', async (event, url) => {
     if (!isExternalUrl(url)) {
-      return { success: false, error: 'URL no válida' };
+      return { success: false, error: 'Invalid URL' };
     }
     try {
       await shell.openExternal(url);
@@ -5827,7 +5829,7 @@ app.whenReady().then(async () => {
       const sources = await storeDownloadManager.addSourceFromUrl(url);
       return { success: true, sources };
     } catch (err) {
-      return { success: false, error: err?.message || 'Error al cargar fuente' };
+      return { success: false, error: err?.message || 'Error loading source' };
     }
   });
 
@@ -5851,7 +5853,7 @@ app.whenReady().then(async () => {
       const sources = await storeDownloadManager.syncSource(id);
       return { success: true, sources };
     } catch (err) {
-      return { success: false, error: err?.message || 'Error sincronizando fuente' };
+      return { success: false, error: err?.message || 'Error syncing source' };
     }
   });
 
@@ -5880,7 +5882,16 @@ app.whenReady().then(async () => {
       const record = storeDownloadManager.startDownload(opts);
       return { success: true, download: record };
     } catch (err) {
-      return { success: false, error: err?.message || 'Error iniciando descarga' };
+      return { success: false, error: err?.message || 'Error starting download' };
+    }
+  });
+
+  ipcMain.handle('prepare-store-download', async (_event, id) => {
+    try {
+      if (!storeDownloadManager) return { success: false, error: 'Download manager unavailable' };
+      return await storeDownloadManager.prepareDownloadForLibrary(id);
+    } catch (err) {
+      return { success: false, error: err?.message || 'Could not prepare download' };
     }
   });
 

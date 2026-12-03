@@ -95,9 +95,11 @@ async function fallbackCatalogFromSteam(tab: StoreTabId, query: string, _languag
   const steamLang = STEAM_API_LANG.en;
 
   if (query.trim()) {
-    const raw = await fetchJson<any>(
-      `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(query.trim())}&l=${steamLang}&cc=US`
-    );
+    const isPlainBrowser = typeof window !== 'undefined' && !(window as any).electronAPI;
+    const searchUrl = isPlainBrowser
+      ? `${STORE_API_URL}/api/store/steam-search?term=${encodeURIComponent(query.trim())}&l=${encodeURIComponent(steamLang)}`
+      : `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(query.trim())}&l=${steamLang}&cc=US`;
+    const raw = await fetchJson<any>(searchUrl);
     const items: StoreCatalogItem[] = (raw?.items || []).slice(0, 18).map((it: any) => {
       const appId = Number(it.id);
       const cents = it.price?.final;

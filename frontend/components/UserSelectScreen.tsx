@@ -651,7 +651,15 @@ export default function UserSelectScreen({ onUserSelected, inputEnabled = true }
                     <RadarFocusWrapper id={user.id} isFocused={isFocused} size={205} innerSize={isFocused ? 180 : 160}>
                       <View style={[styles.card, isFocused && styles.cardFocused]}>
                         <Image
-                          source={{ uri: (user.settings?.useSteamAvatar && user.steamAvatarUrl) ? user.steamAvatarUrl : ((user as any).avatarBase64 || user.avatar) }}
+                          source={
+                            (user.settings?.useSteamAvatar && user.steamAvatarUrl)
+                              ? { uri: user.steamAvatarUrl }
+                              : (user as any).avatarBase64
+                                ? { uri: (user as any).avatarBase64 }
+                                : (!user.avatar || user.avatar === 'assets/images/userDefault.jpeg')
+                                  ? require('@/assets/images/userDefault.jpeg')
+                                  : { uri: user.avatar }
+                          }
                           style={styles.avatarImg}
                         />
                       </View>
