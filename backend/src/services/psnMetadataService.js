@@ -21,8 +21,8 @@ const detailsCache = new Map();
 
 function getConfig() {
   return {
-    locale: process.env.PSN_LOCALE || 'es-CO',
-    storePath: (process.env.PSN_STORE_PATH || 'es-co').toLowerCase(),
+    locale: process.env.PSN_LOCALE || 'en-US',
+    storePath: (process.env.PSN_STORE_PATH || 'en-us').toLowerCase(),
     cacheMs: Number(process.env.PSN_METADATA_CACHE_MS || process.env.CACHE_DURATION_MS || 1000 * 60 * 60),
   };
 }
@@ -51,7 +51,7 @@ function cacheSet(map, key, data) {
 
 function normalizeLocale(input) {
   const fallback = getConfig().locale;
-  const raw = (input || fallback || 'es-CO').trim();
+  const raw = (input || fallback || 'en-US').trim();
   const parts = raw.split('-');
   if (parts.length < 2) return fallback;
   return `${parts[0].toLowerCase()}-${parts.slice(1).join('-').toUpperCase()}`;
@@ -387,17 +387,151 @@ export async function getProductDetails(productId, { locale, route = 'product' }
   return details;
 }
 
+const NON_GAME_CLASSIFICATIONS = new Set([
+  'ADD_ON',
+  'VIRTUAL_CURRENCY',
+  'SEASON_PASS',
+  'AVATAR',
+  'THEME',
+  'IN_GAME_CURRENCY',
+]);
+
+const EDITION_SUFFIX_RE =
+  /(?:\s*[:\-–—]\s*|\s+)(?:game of the year edition|goty edition|goty|definitive edition|complete edition|ultimate edition|deluxe edition|digital deluxe edition|standard edition|gold edition|legendary edition|anniversary edition|enhanced edition|director'?s cut|remastered|hd remaster|special edition|collector'?s edition)$/i;
+
+const PSN_NOISE_TERMS = [
+  'soundtrack',
+  'ost',
+  'artbook',
+  'season pass',
+  'expansion pass',
+  'starter pack',
+  'upgrade pack',
+  'virtual currency',
+  'coins',
+  'demo',
+  'trial',
+  'beta',
+  'avatar',
+  'theme',
+];
+
+function cleanPsnTitleVariants(raw) {
+  const cleaned = String(raw || '')
+    .replace(/[®™©]/g, '')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\((?:usa|eur|europe|jpn|japan|world|uk|pal|ntsc|rev\s*[a-z0-9.]+|v\d[\d.]*|disc\s*\d+|en(?:,[a-z]{2})*|64-?bit|32-?bit)\)/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return [];
+  const base = cleaned.replace(EDITION_SUFFIX_RE, '').trim();
+  if (base.length >= 2 && base.toLowerCase() !== cleaned.toLowerCase()) {
+    return [cleaned, base];
+  }
+  return [cleaned];
+}
+
+function normalizePsnTitle(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[®™©]/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function scorePsnCandidate(query, item) {
+  const qNorm = normalizePsnTitle(query);
+  const cNorm = normalizePsnTitle(item?.name || '');
+  if (!qNorm || !cNorm) return 0;
+
+  let score = 0;
+  if (cNorm === qNorm) {
+    score = 100;
+  } else {
+    const qTokens = qNorm.split(' ').filter(Boolean);
+    const cTokens = cNorm.split(' ').filter(Boolean);
+    const qSet = new Set(qTokens);
+    const cSet = new Set(cTokens);
+    let overlap = 0;
+    for (const t of qSet) if (cSet.has(t)) overlap++;
+    const union = new Set([...qTokens, ...cTokens]).size || 1;
+    const recall = overlap / (qSet.size || 1);
+    const jaccard = overlap / union;
+    score = recall * 52 + jaccard * 35;
+    if (cNorm.startsWith(qNorm) || qNorm.startsWith(cNorm)) {
+      score += 10 * (Math.min(qNorm.length, cNorm.length) / Math.max(qNorm.length, cNorm.length));
+    }
+    const qNums = qTokens.filter((t) => /^\d+$/.test(t));
+    const cNums = cTokens.filter((t) => /^\d+$/.test(t));
+    if (qNums.length > 0 && cNums.length > 0 && qNums.join(',') !== cNums.join(',')) {
+      score -= 22;
+    } else if (qNums.length === 0 && cNums.length > 0) {
+      if (cNums.some((n) => Number(n) >= 2 && Number(n) <= 20)) score -= 14;
+    }
+  }
+
+  const cls = String(item?.classification || '').toUpperCase();
+  if (NON_GAME_CLASSIFICATIONS.has(cls)) {
+    score -= 35;
+  } else if (cls === 'FULL_GAME' || cls === 'GAME') {
+    score += 5;
+  } else if (cls.includes('BUNDLE') && !qNorm.includes('bundle') && !qNorm.includes('collection')) {
+    score -= 6;
+  }
+
+  for (const term of PSN_NOISE_TERMS) {
+    if (` ${cNorm} `.includes(` ${term} `) && !` ${qNorm} `.includes(` ${term} `)) {
+      score -= 28;
+      break;
+    }
+  }
+
+  return Math.max(0, Math.round(score * 10) / 10);
+}
+
 // Búsqueda + ficha en una sola llamada (útil para "Sync" de un juego local).
 export async function getMetadataForName(name, { locale } = {}) {
-  const search = await searchGames(name, { locale, limit: 10 });
-  if (search.results.length === 0) {
-    return { query: name, locale: search.locale, match: null, details: null };
+  const queries = cleanPsnTitleVariants(name);
+  if (queries.length === 0) {
+    return { query: name, locale: normalizeLocale(locale), match: null, details: null, candidates: [] };
   }
-  const best = search.results[0];
-  const details = await getProductDetails(best.id, { locale: search.locale, route: best.route }).catch(() => null);
+
+  let bestSearch = null;
+  let best = null;
+  let bestScore = 0;
+
+  for (const q of queries) {
+    const search = await searchGames(q, { locale, limit: 12 });
+    if (!bestSearch) bestSearch = search;
+    for (const candidate of search.results) {
+      const score = scorePsnCandidate(q, candidate);
+      if (!best || score > bestScore) {
+        best = candidate;
+        bestScore = score;
+        bestSearch = search;
+      }
+    }
+    if (best && bestScore >= 75) break;
+  }
+
+  if (!best || bestScore < 40) {
+    return {
+      query: name,
+      locale: bestSearch?.locale || normalizeLocale(locale),
+      match: null,
+      details: null,
+      candidates: bestSearch?.results || [],
+    };
+  }
+
+  const details = await getProductDetails(best.id, { locale: bestSearch.locale, route: best.route }).catch(() => null);
   return {
     query: name,
-    locale: search.locale,
+    locale: bestSearch.locale,
     match: best,
     details: details || {
       id: best.id,
@@ -410,10 +544,10 @@ export async function getMetadataForName(name, { locale } = {}) {
       coverUrl: best.coverUrl,
       backgroundUrl: best.backgroundUrl,
       platforms: best.platforms,
-      locale: search.locale,
+      locale: bestSearch.locale,
       url: best.url,
     },
-    candidates: search.results,
+    candidates: bestSearch.results,
   };
 }
 

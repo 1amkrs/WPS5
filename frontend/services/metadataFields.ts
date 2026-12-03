@@ -6,7 +6,8 @@
  */
 import { fetchPsnMetadata, psnLocaleForLanguage } from './psnMetadataService';
 import { fetchRawgGameData } from './rawgService';
-import { fetchSteamInfo } from './steamDescriptionService';
+import { clearSteamMetadataCaches, fetchSteamInfo } from './steamDescriptionService';
+import { cleanGameTitle } from './titleMatcher';
 import type { Language } from '@/i18n/translations';
 
 export interface SourceFieldData {
@@ -17,6 +18,7 @@ export interface SourceFieldData {
   releaseDate: string | null;
   coverUrl: string | null;
   backgroundUrl: string | null;
+  logoUrl: string | null;
   /** Etiqueta de clasificación del Store (solo PSN, ej. "Juego completo"). */
   classification: string | null;
   /** Video de YouTube (solo IGDB). */
@@ -31,26 +33,51 @@ const emptyData = (): SourceFieldData => ({
   releaseDate: null,
   coverUrl: null,
   backgroundUrl: null,
+  logoUrl: null,
   classification: null,
   youtubeId: null,
 });
 
-const steamCache = new Map<string, SourceFieldData | null>();
-const igdbCache = new Map<string, SourceFieldData | null>();
-const rawgCache = new Map<string, SourceFieldData | null>();
-const psnCache = new Map<string, SourceFieldData | null>();
+const CACHE_HIT_TTL_MS = 15 * 60 * 1000;
+const CACHE_MISS_TTL_MS = 2 * 60 * 1000;
+
+interface CacheEntry {
+  data: SourceFieldData | null;
+  ts: number;
+}
+
+const steamCache = new Map<string, CacheEntry>();
+const igdbCache = new Map<string, CacheEntry>();
+const rawgCache = new Map<string, CacheEntry>();
+const psnCache = new Map<string, CacheEntry>();
 
 // ── Deduplicación de peticiones in-flight ─────────────────────────────────────
-// Si dos componentes piden los metadatos del mismo juego al mismo tiempo,
-// comparten UNA sola petición en vuelo en vez de disparar N redundantes.
 const steamInFlight = new Map<string, Promise<SourceFieldData | null>>();
 const igdbInFlight = new Map<string, Promise<SourceFieldData | null>>();
 const rawgInFlight = new Map<string, Promise<SourceFieldData | null>>();
 const psnInFlight = new Map<string, Promise<SourceFieldData | null>>();
 
-function cacheGet(map: Map<string, SourceFieldData | null>, key: string): SourceFieldData | null | undefined {
-  if (!map.has(key)) return undefined;
-  return map.get(key) ?? null;
+function cacheGet(map: Map<string, CacheEntry>, key: string): SourceFieldData | null | undefined {
+  const entry = map.get(key);
+  if (!entry) return undefined;
+  const ttl = entry.data ? CACHE_HIT_TTL_MS : CACHE_MISS_TTL_MS;
+  if (Date.now() - entry.ts > ttl) {
+    map.delete(key);
+    return undefined;
+  }
+  return entry.data;
+}
+
+function cacheSet(map: Map<string, CacheEntry>, key: string, data: SourceFieldData | null): void {
+  map.set(key, { data, ts: Date.now() });
+}
+
+export function clearMetadataFieldCaches(): void {
+  steamCache.clear();
+  igdbCache.clear();
+  rawgCache.clear();
+  psnCache.clear();
+  clearSteamMetadataCaches();
 }
 
 function toIsoDate(value: unknown): string | null {
@@ -59,7 +86,6 @@ function toIsoDate(value: unknown): string | null {
     return match ? `${match[1]}-${match[2]}-${match[3]}` : null;
   }
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    // IGDB first_release_date viene en segundos Unix.
     const date = new Date(value * 1000);
     const y = date.getUTCFullYear();
     const m = String(date.getUTCMonth() + 1).padStart(2, '0');
@@ -86,6 +112,11 @@ export function parseIgdbPublishers(game: any): string[] {
       .map((c: any) => c?.company?.name ?? c?.name)
       .filter((n: any): n is string => typeof n === 'string' && n.trim().length > 0);
     if (flagged.length > 0) return [...new Set(flagged)];
+    const devs = companies
+      .filter((c: any) => c?.developer)
+      .map((c: any) => c?.company?.name ?? c?.name)
+      .filter((n: any): n is string => typeof n === 'string' && n.trim().length > 0);
+    if (devs.length > 0) return [...new Set(devs)];
   }
   const direct = game?.publishers;
   if (Array.isArray(direct) && direct.length > 0) {
@@ -97,47 +128,75 @@ export function parseIgdbPublishers(game: any): string[] {
   return [];
 }
 
-function httpsCover(url: unknown, sizeFrom: string, sizeTo: string): string | null {
+function httpsCover(url: unknown, sizeTo: string): string | null {
   if (typeof url !== 'string' || !url) return null;
   const full = url.startsWith('//') ? `https:${url}` : url;
-  return full.replace(sizeFrom, sizeTo);
+  return full.replace(/\/t_[^/]+\//, `/${sizeTo}/`);
 }
 
-/** Steam: descripción localizada + rating 0-5. */
-export async function fetchSteamFieldData(title: string, language: Language): Promise<SourceFieldData | null> {
-  const key = `${language}:${title.toLowerCase().trim()}`;
+function queryKeyFor(titleOrId: number | string): string {
+  if (typeof titleOrId === 'number' || /^\d+$/.test(String(titleOrId))) {
+    return String(titleOrId).trim();
+  }
+  const { clean } = cleanGameTitle(String(titleOrId));
+  return (clean || String(titleOrId)).toLowerCase().trim();
+}
+
+/** Steam: descripción localizada, rating 0-5, ficha y arte (por AppID o nombre). */
+export async function fetchSteamFieldData(
+  titleOrAppId: number | string,
+  language: Language,
+): Promise<SourceFieldData | null> {
+  const qKey = queryKeyFor(titleOrAppId);
+  if (!qKey) return null;
+  const key = `${language}:${qKey}`;
   const cached = cacheGet(steamCache, key);
   if (cached !== undefined) return cached;
   const inFlight = steamInFlight.get(key);
   if (inFlight) return inFlight;
+
   const promise = (async () => {
     try {
-      const info = await fetchSteamInfo(title, language);
-      if (!info.description && info.rating == null) {
-        steamCache.set(key, null);
+      const info = await fetchSteamInfo(titleOrAppId, language);
+      const hasAny =
+        Boolean(info.description) ||
+        info.rating != null ||
+        Boolean(info.publisher) ||
+        info.genres.length > 0 ||
+        Boolean(info.releaseDate);
+      if (!hasAny) {
+        cacheSet(steamCache, key, null);
         return null;
       }
       const data: SourceFieldData = {
         ...emptyData(),
         description: info.description,
         rating: info.rating,
+        publisher: info.publisher,
+        genres: info.genres,
+        releaseDate: info.releaseDate,
+        coverUrl: info.coverUrl,
+        backgroundUrl: info.backgroundUrl,
+        logoUrl: info.logoUrl,
       };
-      steamCache.set(key, data);
+      cacheSet(steamCache, key, data);
       return data;
     } catch {
-      steamCache.set(key, null);
       return null;
     } finally {
       steamInFlight.delete(key);
     }
   })();
+
   steamInFlight.set(key, promise);
   return promise;
 }
 
 /** IGDB vía Electron (la API Key vive en el proceso principal). */
 export async function fetchIgdbFieldData(title: string): Promise<SourceFieldData | null> {
-  const key = title.toLowerCase().trim();
+  const cleaned = cleanGameTitle(title).clean || title;
+  const key = cleaned.toLowerCase().trim();
+  if (!key) return null;
   const cached = cacheGet(igdbCache, key);
   if (cached !== undefined) return cached;
   if (typeof window === 'undefined' || !(window as any).electronAPI?.fetchGameData) {
@@ -145,11 +204,12 @@ export async function fetchIgdbFieldData(title: string): Promise<SourceFieldData
   }
   const inFlight = igdbInFlight.get(key);
   if (inFlight) return inFlight;
+
   const promise = (async () => {
     try {
       const result = await (window as any).electronAPI.fetchGameData(title);
       if (!result?.success || !result.data) {
-        igdbCache.set(key, null);
+        cacheSet(igdbCache, key, null);
         return null;
       }
       const game = result.data;
@@ -157,66 +217,75 @@ export async function fetchIgdbFieldData(title: string): Promise<SourceFieldData
         ? Math.round((game.rating / 20) * 10) / 10
         : (game.aggregated_rating ? Math.round((game.aggregated_rating / 20) * 10) / 10 : null);
       const data: SourceFieldData = {
-        description: game.summary || null,
+        description: game.summary || game.storyline || null,
         rating,
         publisher: parseIgdbPublishers(game)[0] || null,
         genres: parseIgdbGenres(game),
         releaseDate: toIsoDate(game.first_release_date),
-        coverUrl: httpsCover(game.cover?.url, 't_thumb', 't_cover_big'),
+        coverUrl: httpsCover(game.cover?.url, 't_cover_big_2x'),
         backgroundUrl:
-          httpsCover(game.screenshots?.[0]?.url, 't_thumb', 't_1080p') ||
-          httpsCover(game.artworks?.[0]?.url, 't_thumb', 't_1080p'),
+          httpsCover(game.artworks?.[0]?.url, 't_1080p') ||
+          httpsCover(game.screenshots?.[0]?.url, 't_1080p'),
+        logoUrl: null,
         classification: null,
         youtubeId: game.videos?.[0]?.video_id || null,
       };
-      igdbCache.set(key, data);
+      cacheSet(igdbCache, key, data);
       return data;
     } catch {
-      igdbCache.set(key, null);
       return null;
     } finally {
       igdbInFlight.delete(key);
     }
   })();
+
   igdbInFlight.set(key, promise);
   return promise;
 }
 
 /** RAWG: rating 0-5, publicadoras, géneros y fecha tal cual. */
 export async function fetchRawgFieldData(title: string): Promise<SourceFieldData | null> {
-  const key = title.toLowerCase().trim();
+  const cleaned = cleanGameTitle(title).clean || title;
+  const key = cleaned.toLowerCase().trim();
+  if (!key) return null;
   const cached = cacheGet(rawgCache, key);
   if (cached !== undefined) return cached;
   const inFlight = rawgInFlight.get(key);
   if (inFlight) return inFlight;
+
   const promise = (async () => {
     try {
-      const result = await fetchRawgGameData(title);
+      const result = await fetchRawgGameData(cleaned);
       if (!result.success || !result.data) {
-        rawgCache.set(key, null);
+        cacheSet(rawgCache, key, null);
         return null;
       }
       const game = result.data;
+      const rawDesc = game.description_raw || game.description || null;
+      const cleanDesc = rawDesc
+        ? rawDesc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+        : null;
       const data: SourceFieldData = {
-        description: game.description_raw || game.description || null,
-        rating: game.rating || null,
-        publisher: game.publishers?.[0]?.name || null,
+        description: cleanDesc,
+        rating: typeof game.rating === 'number' && game.rating > 0 ? game.rating : null,
+        publisher: game.publishers?.[0]?.name || game.developers?.[0]?.name || null,
         genres: (game.genres || []).map((g) => g.name).filter(Boolean),
         releaseDate: toIsoDate(game.released),
         coverUrl: game.background_image || null,
         backgroundUrl: game.background_image_additional || game.background_image || null,
+        logoUrl: null,
         classification: null,
         youtubeId: null,
       };
-      rawgCache.set(key, data);
+      cacheSet(rawgCache, key, data);
       return data;
     } catch {
-      rawgCache.set(key, null);
       return null;
     } finally {
       rawgInFlight.delete(key);
     }
   })();
+
   rawgInFlight.set(key, promise);
   return promise;
 }
@@ -224,18 +293,22 @@ export async function fetchRawgFieldData(title: string): Promise<SourceFieldData
 /** PSN (API propia /api/psn) con locale según el idioma de la app. */
 export async function fetchPsnFieldData(title: string, language?: string | null): Promise<SourceFieldData | null> {
   const locale = psnLocaleForLanguage(language);
-  const key = `${locale}:${title.toLowerCase().trim()}`;
+  const cleaned = cleanGameTitle(title).clean || title;
+  const key = `${locale}:${cleaned.toLowerCase().trim()}`;
+  if (!cleaned.trim()) return null;
   const cached = cacheGet(psnCache, key);
   if (cached !== undefined) return cached;
   const inFlight = psnInFlight.get(key);
   if (inFlight) return inFlight;
+
   const promise = (async () => {
     try {
-      const result = await fetchPsnMetadata(title, { locale });
+      const result = await fetchPsnMetadata(cleaned, { locale });
       if (!result || (!result.details && !result.match)) {
-        psnCache.set(key, null);
+        cacheSet(psnCache, key, null);
         return null;
       }
+      const cover = result.details?.coverUrl || result.match?.coverUrl || null;
       const data: SourceFieldData = {
         description: result.details?.description || null,
         rating: result.details?.communityScore != null
@@ -244,20 +317,21 @@ export async function fetchPsnFieldData(title: string, language?: string | null)
         publisher: result.details?.publisher || null,
         genres: result.details?.genres || [],
         releaseDate: toIsoDate(result.details?.releaseDate),
-        coverUrl: result.details?.coverUrl || result.match?.coverUrl || null,
+        coverUrl: cover,
         backgroundUrl: result.details?.backgroundUrl || result.match?.backgroundUrl || null,
+        logoUrl: cover,
         classification: result.match?.classificationLabel || result.match?.classification || null,
         youtubeId: null,
       };
-      psnCache.set(key, data);
+      cacheSet(psnCache, key, data);
       return data;
     } catch {
-      psnCache.set(key, null);
       return null;
     } finally {
       psnInFlight.delete(key);
     }
   })();
+
   psnInFlight.set(key, promise);
   return promise;
 }

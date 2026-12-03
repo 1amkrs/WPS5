@@ -11,19 +11,12 @@ import Animated, { Easing, Extrapolation, FadeIn, interpolate, useAnimatedStyle,
 import { ConsoleItem } from '../app/(tabs)/index';
 import { useUser } from '../contexts/UserContext';
 import { fetchGameVideosByName } from '../services/gameVideoService';
-import {
-    fetchIgdbFieldData,
-    fetchPsnFieldData,
-    fetchRawgFieldData,
-    fetchSteamFieldData,
-    type SourceFieldData,
-} from '../services/metadataFields';
-import { resolveFieldSyncPreferences } from '../services/metadataPreferences';
-import { isPsnEligiblePlatform, psnLocaleForLanguage, searchPsnGames } from '../services/psnMetadataService';
+import { fetchAggregatedGameMetadata } from '../services/metadataAggregator';
+import { psnLocaleForLanguage, searchPsnGames } from '../services/psnMetadataService';
 import { fetchRawgGameData, fetchRawgMediaByName } from '../services/rawgService';
 import { soundService } from '../services/soundService';
 import { fetchSteamDescription, isPlaytimePlaceholder } from '../services/steamDescriptionService';
-import { fetchSteamGridAssets as fetchSteamGridAssetsService, fetchSteamGridData as fetchSteamGridDataService } from '../services/steamGridService';
+import { fetchSteamGridAssets as fetchSteamGridAssetsService } from '../services/steamGridService';
 import { getSteamAppId, getSteamLaunchPath, isSteamGame, resolveSteamLaunchPath } from '../services/steamLaunchService';
 import { resolveGameScreenshots, SteamMediaItem } from '../services/steamMediaService';
 import { fetchSteamNewsByName, SteamNewsItem } from '../services/steamNewsService';
@@ -1756,102 +1749,33 @@ const GameDetailView: React.FC<GameDetailViewProps> = ({ isVisible, item, onClos
     }
 
     setIsSyncing(true);
-    const prefs = resolveFieldSyncPreferences(activeUser?.settings?.syncPreferences);
-    console.log('[Sync] Iniciando con preferencias:', prefs, 'título:', editData.title);
-
     let newEditData = { ...editData };
     const title = editData.title || '';
-
-    // El Store moderno solo indexa PS4/PS5: en plataformas retro/emuladas
-    // PSN traería el juego homónimo equivocado. Los campos de texto e info
-    // caen a IGDB y el arte PSN se omite.
-    const psnEligible = isPsnEligiblePlatform((item as any)?.platform);
-    const eff = (src: string, isArt: boolean): string =>
-      src === 'psn' && !psnEligible ? (isArt ? 'none' : 'igdb') : src;
-    if (!psnEligible && Object.values(prefs).includes('psn')) {
-      console.log('[Sync][PSN] Omitido por plataforma no elegible:', (item as any)?.platform);
-    }
-
-    const effPrefs = {
-      description: eff(prefs.description, false),
-      rating: eff(prefs.rating, false),
-      publisher: eff(prefs.publisher, false),
-      genres: eff(prefs.genres, false),
-      releaseDate: eff(prefs.releaseDate, false),
-      cover: eff(prefs.cover, true),
-      background: eff(prefs.background, true),
-      logo: eff(prefs.logo, true),
-    };
-    const uses = (source: string) => Object.values(effPrefs).includes(source);
-
     const steamAppId = item ? getSteamAppId(item as any) : null;
-    const [steamData, igdbData, rawgData, psnData, steamGridRes] = await Promise.all([
-      uses('steam') ? fetchSteamFieldData(steamAppId ?? title, language) : Promise.resolve(null),
-      uses('igdb') ? fetchIgdbFieldData(title) : Promise.resolve(null),
-      uses('rawg') ? fetchRawgFieldData(title) : Promise.resolve(null),
-      uses('psn') ? fetchPsnFieldData(title, language) : Promise.resolve(null),
-      uses('steamgrid')
-        ? ((window as any).electronAPI?.fetchSteamGridData
-          ? (window as any).electronAPI.fetchSteamGridData(title)
-          : fetchSteamGridDataService(title))
-        : Promise.resolve(null),
-    ]);
-    const bySource: Record<string, SourceFieldData | null> = {
-      steam: steamData,
-      igdb: igdbData,
-      rawg: rawgData,
-      psn: psnData,
-    };
-    console.log('[Sync] Fuentes resueltas:', {
-      steam: !!steamData,
-      igdb: !!igdbData,
-      rawg: !!rawgData,
-      psn: !!(psnData),
-    });
 
-    const fieldData = (key: 'description' | 'rating' | 'publisher' | 'genres' | 'releaseDate' | 'cover' | 'background') =>
-      bySource[effPrefs[key]] || null;
+    try {
+      const meta = await fetchAggregatedGameMetadata({
+        title,
+        steamAppId,
+        platform: (item as any)?.platform,
+        language,
+        syncPreferences: activeUser?.settings?.syncPreferences,
+        includeArt: true,
+        forceRefresh: true,
+      });
+      console.log('[Sync] Fuentes resueltas:', meta.resolvedSources);
 
-    const descData = fieldData('description');
-    if (descData?.description) newEditData.description = descData.description;
-    if (effPrefs.description === 'igdb' && igdbData?.youtubeId) {
-      newEditData.youtubeId = igdbData.youtubeId;
-    }
-
-    const ratingData = fieldData('rating');
-    if (ratingData?.rating != null) newEditData.rating = ratingData.rating;
-
-    const publisherData = fieldData('publisher');
-    if (publisherData?.publisher) (newEditData as any).publisher = publisherData.publisher;
-
-    const genresData = fieldData('genres');
-    if (genresData?.genres && genresData.genres.length > 0) (newEditData as any).genres = genresData.genres;
-
-    const dateData = fieldData('releaseDate');
-    if (dateData?.releaseDate) (newEditData as any).releaseDate = dateData.releaseDate;
-
-    if (effPrefs.cover === 'steamgrid') {
-      if (steamGridRes?.success && steamGridRes.data?.grid) newEditData.image = steamGridRes.data.grid;
-      else if (!steamGridRes?.success) console.log('SteamGrid Sync failed:', steamGridRes?.error);
-    } else {
-      const coverData = fieldData('cover');
-      if (coverData?.coverUrl) newEditData.image = coverData.coverUrl;
-    }
-
-    if (effPrefs.background === 'steamgrid') {
-      if (steamGridRes?.success && steamGridRes.data?.hero) newEditData.backgroundImage = steamGridRes.data.hero;
-      else if (!steamGridRes?.success) console.log('SteamGrid Sync failed:', steamGridRes?.error);
-    } else {
-      const bgData = fieldData('background');
-      if (bgData?.backgroundUrl) newEditData.backgroundImage = bgData.backgroundUrl;
-    }
-
-    if (effPrefs.logo === 'steamgrid') {
-      if (steamGridRes?.success && steamGridRes.data?.logo) newEditData.logo = steamGridRes.data.logo;
-      else if (!steamGridRes?.success) console.log('SteamGrid Sync failed:', steamGridRes?.error);
-    } else if (effPrefs.logo === 'psn' && psnData?.coverUrl) {
-      // Las portadas de PSN son cuadradas, sirven como logo/icono
-      newEditData.logo = psnData.coverUrl;
+      if (meta.description) newEditData.description = meta.description;
+      if (meta.youtubeId) newEditData.youtubeId = meta.youtubeId;
+      if (meta.rating != null) newEditData.rating = meta.rating;
+      if (meta.publisher) (newEditData as any).publisher = meta.publisher;
+      if (meta.genres && meta.genres.length > 0) (newEditData as any).genres = meta.genres;
+      if (meta.releaseDate) (newEditData as any).releaseDate = meta.releaseDate;
+      if (meta.image) newEditData.image = meta.image;
+      if (meta.backgroundImage) newEditData.backgroundImage = meta.backgroundImage;
+      if (meta.logo) newEditData.logo = meta.logo;
+    } catch (err) {
+      console.warn('[Sync] Error sincronizando metadatos:', err);
     }
 
     setEditData(newEditData);

@@ -1,16 +1,12 @@
 import { useTranslation } from '@/contexts/LanguageContext';
 import { RETRO_SYSTEMS } from '@/constants/platforms';
 import { soundService } from '@/services/soundService';
-import { fetchSteamGridData } from '@/services/steamGridService';
 import { toastService } from '@/services/toastService';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useUser } from '@/contexts/UserContext';
-import { fetchSteamInfo } from '@/services/steamDescriptionService';
-import { fetchPsnMetadata, psnLocaleForLanguage, isPsnEligiblePlatform } from '@/services/psnMetadataService';
-import { resolveFieldSyncPreferences } from '@/services/metadataPreferences';
-import { fetchRawgFieldData } from '@/services/metadataFields';
+import { fetchAggregatedGameMetadata } from '@/services/metadataAggregator';
 import {
   ActivityIndicator,
   Modal,
@@ -283,143 +279,32 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
 
   const [savingStatusText, setSavingStatusText] = useState<string>('');
 
-  // Función para obtener todos los metadatos y arte del juego (SteamGridDB + IGDB)
+  // Función para obtener todos los metadatos y arte del juego (con cadenas de fallback)
   const fetchFullGameMetadata = async (title: string, allowSteam: boolean = true) => {
-    const fieldPrefs = resolveFieldSyncPreferences(activeUser?.settings?.syncPreferences);
-    // El Store moderno solo indexa PS4/PS5: en plataformas retro/emuladas
-    // PSN traería el juego homónimo equivocado, así que esos campos usan IGDB.
-    const psnEligible = isPsnEligiblePlatform(selectedPlatform);
-    const eff = (src: string): string => (src === 'psn' && !psnEligible ? 'igdb' : src);
-    const descSource = eff(fieldPrefs.description);
-    const ratingSource = eff(fieldPrefs.rating);
-    const infoSource = (key: 'publisher' | 'genres' | 'releaseDate') => eff(fieldPrefs[key]);
-
-    let metadata: {
-      image?: string;
-      backgroundImage?: string;
-      logo?: string;
-      description?: string;
-      rating?: number;
-      publisher?: string;
-      genres?: string[];
-      releaseDate?: string;
-    } = {};
-
-    // 1. Obtener arte desde SteamGridDB (grid/portada, hero/fondo, logo)
     try {
-      const res = (window as any).electronAPI?.fetchSteamGridData
-        ? await (window as any).electronAPI.fetchSteamGridData(title)
-        : await fetchSteamGridData(title);
-
-      if (res?.success && res.data) {
-        if (res.data.grid) metadata.image = res.data.grid;
-        if (res.data.hero) metadata.backgroundImage = res.data.hero;
-        if (res.data.logo) metadata.logo = res.data.logo;
-      }
+      const meta = await fetchAggregatedGameMetadata({
+        title,
+        platform: selectedPlatform,
+        language,
+        syncPreferences: activeUser?.settings?.syncPreferences,
+        allowSteam,
+        includeArt: true,
+      });
+      return {
+        image: meta.image,
+        backgroundImage: meta.backgroundImage,
+        logo: meta.logo,
+        description: meta.description,
+        rating: meta.rating,
+        publisher: meta.publisher,
+        genres: meta.genres,
+        releaseDate: meta.releaseDate,
+        youtubeId: meta.youtubeId,
+      };
     } catch (e) {
-      console.error('[AddAppModal] Error en SteamGridDB para:', title, e);
+      console.error('[AddAppModal] Error obteniendo metadatos para:', title, e);
+      return {};
     }
-
-    // 2. Obtener metadatos desde IGDB (descripción, rating, arte alternativo)
-    try {
-      if ((window as any).electronAPI?.fetchGameData) {
-        const igdbRes = await (window as any).electronAPI.fetchGameData(title);
-        if (igdbRes?.success && igdbRes.data) {
-          const d = igdbRes.data;
-          if (descSource === 'igdb' && d.summary) metadata.description = d.summary;
-          if (ratingSource === 'igdb' && (d.rating || d.aggregated_rating)) {
-            metadata.rating = Math.round(((d.rating || d.aggregated_rating) / 20) * 10) / 10;
-          }
-          if (infoSource('publisher') === 'igdb' && Array.isArray(d.involved_companies)) {
-            const pub = d.involved_companies.find((c: any) => c?.publisher)?.company?.name;
-            if (pub) metadata.publisher = pub;
-          }
-          if (infoSource('genres') === 'igdb' && Array.isArray(d.genres)) {
-            const names = d.genres.map((g: any) => g?.name).filter(Boolean);
-            if (names.length > 0) metadata.genres = names;
-          }
-          if (infoSource('releaseDate') === 'igdb' && d.first_release_date) {
-            const dt = new Date(d.first_release_date * 1000);
-            metadata.releaseDate = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
-          }
-
-          if (!metadata.image && d.cover?.url) {
-            let coverUrl = d.cover.url;
-            if (coverUrl.startsWith('//')) coverUrl = 'https:' + coverUrl;
-            metadata.image = coverUrl.replace('t_thumb', 't_cover_big');
-          }
-
-          if (!metadata.backgroundImage) {
-            let rawBg = d.artworks?.[0]?.url || d.screenshots?.[0]?.url;
-            if (rawBg) {
-              if (rawBg.startsWith('//')) rawBg = 'https:' + rawBg;
-              metadata.backgroundImage = rawBg.replace('t_thumb', 't_1080p');
-            }
-          }
-        }
-      }
-    } catch (e) {
-      console.error('[AddAppModal] Error en IGDB para:', title, e);
-    }
-
-    // 2b. RAWG (descripción, rating e info cuando es la fuente elegida)
-    if ([descSource, ratingSource, infoSource('publisher'), infoSource('genres'), infoSource('releaseDate')].includes('rawg')) {
-      try {
-        const rawgData = await fetchRawgFieldData(title);
-        if (rawgData) {
-          if (descSource === 'rawg' && rawgData.description) metadata.description = rawgData.description;
-          if (ratingSource === 'rawg' && rawgData.rating != null) metadata.rating = rawgData.rating;
-          if (infoSource('publisher') === 'rawg' && rawgData.publisher) metadata.publisher = rawgData.publisher;
-          if (infoSource('genres') === 'rawg' && rawgData.genres.length > 0) metadata.genres = rawgData.genres;
-          if (infoSource('releaseDate') === 'rawg' && rawgData.releaseDate) metadata.releaseDate = rawgData.releaseDate;
-        }
-      } catch (e) {
-        console.error('[AddAppModal] Error en RAWG para:', title, e);
-      }
-    }
-
-    // 3. PSN: descripción + rating + arte (API propia /api/psn).
-    // Se omite en plataformas no elegibles para no mezclar el juego homónimo.
-    if (psnEligible && [descSource, ratingSource, infoSource('publisher'), infoSource('genres'), infoSource('releaseDate')].includes('psn')) {
-      try {
-        const psnRes = await fetchPsnMetadata(title, { locale: psnLocaleForLanguage(language) });
-        if (descSource === 'psn' && psnRes?.details?.description) metadata.description = psnRes.details.description;
-        if (ratingSource === 'psn' && psnRes?.details?.communityScore != null) {
-          metadata.rating = Math.round((psnRes.details.communityScore / 20) * 10) / 10;
-        }
-        if (infoSource('publisher') === 'psn' && psnRes?.details?.publisher) metadata.publisher = psnRes.details.publisher;
-        if (infoSource('genres') === 'psn' && psnRes?.details?.genres?.length) metadata.genres = psnRes.details.genres;
-        if (infoSource('releaseDate') === 'psn' && psnRes?.details?.releaseDate) metadata.releaseDate = psnRes.details.releaseDate;
-      } catch (e) {
-        console.error('[AddAppModal] Error en PSN para:', title, e);
-      }
-    }
-
-    // PSN como arte alternativo (igual que antes, solo en elegibles).
-    if (psnEligible && (!metadata.image || !metadata.backgroundImage)) {
-      try {
-        const psnRes = await fetchPsnMetadata(title, { locale: psnLocaleForLanguage(language) });
-        const psnCover = psnRes?.details?.coverUrl || psnRes?.match?.coverUrl;
-        const psnBackground = psnRes?.details?.backgroundUrl || psnRes?.match?.backgroundUrl;
-        if (!metadata.image && psnCover) metadata.image = psnCover;
-        if (!metadata.backgroundImage && psnBackground) metadata.backgroundImage = psnBackground;
-      } catch (e) {
-        console.error('[AddAppModal] Error en PSN para:', title, e);
-      }
-    }
-
-    // 4. Steam: descripción localizada + rating
-    if ((descSource === 'steam' || ratingSource === 'steam') && allowSteam) {
-      try {
-        const info = await fetchSteamInfo(title, language);
-        if (descSource === 'steam' && info.description) metadata.description = info.description;
-        if (ratingSource === 'steam' && info.rating != null) metadata.rating = info.rating;
-      } catch (e) {
-        console.error('[AddAppModal] Error en Steam para:', title, e);
-      }
-    }
-
-    return metadata;
   };
 
   // Guardar programas seleccionados
@@ -468,6 +353,7 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
           if (meta.publisher) appToSave.publisher = meta.publisher;
           if (meta.genres) appToSave.genres = meta.genres;
           if (meta.releaseDate) appToSave.releaseDate = meta.releaseDate;
+          if (meta.youtubeId) appToSave.youtubeId = meta.youtubeId;
         }
 
         if ((window as any).electronAPI?.saveApp) {

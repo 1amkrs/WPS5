@@ -24,6 +24,9 @@ import { useTranslation } from '@/contexts/LanguageContext';
 import { soundService } from '@/services/soundService';
 import { SpinningBorderSearch } from './SpinningBorderSearch';
 import { useSteamDownloads, SteamDownloadItem } from '@/hooks/useSteamDownloads';
+import { useStoreDownloads, type StoreDownloadItem } from '@/hooks/useStoreDownloads';
+import { fetchAggregatedGameMetadata } from '@/services/metadataAggregator';
+import { toastService } from '@/services/toastService';
 
 interface DownloadsExpandedCardProps {
   isOpen: boolean;
@@ -65,13 +68,31 @@ function getTimeSince(timestamp: number): string {
   return `${diffD} día${diffD > 1 ? 's' : ''}`;
 }
 
+function formatSpeedBps(bps: number): string {
+  if (bps <= 0) return '';
+  const mbps = bps / (1024 * 1024);
+  if (mbps >= 1) return `${mbps.toFixed(1)} MB/s`;
+  const kbps = bps / 1024;
+  return `${Math.round(kbps)} KB/s`;
+}
+
 export default function DownloadsExpandedCard({
   isOpen,
   onClose,
 }: DownloadsExpandedCardProps) {
   const { width: winW, height: winH } = useWindowDimensions();
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const { downloads, completedDownloads, dismissCompletion } = useSteamDownloads(2000);
+  const {
+    activeDownloads: storeActive,
+    completedDownloads: storeCompleted,
+    pauseDownload,
+    resumeDownload,
+    cancelDownload,
+    removeDownload,
+    openFolder,
+  } = useStoreDownloads();
+  const [addingId, setAddingId] = useState<string | null>(null);
 
   const [selectedDownloadId, setSelectedDownloadId] = useState<string | null>(null);
   const selectedDownload = selectedDownloadId
@@ -118,7 +139,9 @@ export default function DownloadsExpandedCard({
     transform: [{ translateY: cardTranslateY.value }, { scale: cardScale.value }],
   }));
 
-  const totalRows = selectedDownload ? 1 : downloads.length + completedDownloads.length;
+  const totalRows = selectedDownload
+    ? 1
+    : downloads.length + storeActive.length + completedDownloads.length + storeCompleted.length;
 
   useEffect(() => {
     if (focusedRow > totalRows - 1) setFocusedRow(Math.max(0, totalRows - 1));
@@ -182,6 +205,46 @@ export default function DownloadsExpandedCard({
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, totalRows, focusedRow, downloads, selectedDownload]);
+
+  const handleAddStoreDownloadToLibrary = async (dl: StoreDownloadItem) => {
+    if (addingId === dl.id) return;
+    setAddingId(dl.id);
+    try {
+      const meta = await fetchAggregatedGameMetadata({
+        title: dl.title,
+        steamAppId: dl.steamAppId ?? undefined,
+        platform: 'PC',
+        language,
+        includeArt: true,
+      });
+      const appToSave: any = {
+        title: dl.title,
+        path: dl.destPath,
+        type: 'game',
+        platform: 'PC',
+        image: meta.image || dl.image || '',
+        backgroundImage: meta.backgroundImage || dl.backgroundImage || undefined,
+        logo: meta.logo || dl.logo || undefined,
+        description: meta.description || undefined,
+        rating: meta.rating,
+        publisher: meta.publisher,
+        genres: meta.genres,
+        releaseDate: meta.releaseDate,
+        youtubeId: meta.youtubeId,
+        playtimeMinutes: 0,
+        playtime_forever: 0,
+      };
+      if (Platform.OS === 'web' && (window as any).electronAPI?.saveApp) {
+        await (window as any).electronAPI.saveApp(appToSave);
+        soundService.playActivation?.();
+        toastService.show(`${dl.title} added to library`);
+      }
+    } catch {
+      toastService.show('Could not add to library');
+    } finally {
+      setAddingId(null);
+    }
+  };
 
   if (!shouldRender) return null;
 
@@ -296,7 +359,8 @@ export default function DownloadsExpandedCard({
             <Text style={styles.headerTitle}>{t('downloads.title')}</Text>
           </View>
 
-          {downloads.length > 0 && (
+          <ScrollView ref={scrollRef} style={{ maxHeight: CARD_MAX_H - 110 }} showsVerticalScrollIndicator={false}>
+          {(downloads.length > 0 || storeActive.length > 0) && (
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>{t('downloads.activeDownloads')}</Text>
               {downloads.map((item, idx) => {
@@ -309,7 +373,7 @@ export default function DownloadsExpandedCard({
                     activeOpacity={0.85}
                     onPress={() => {
                       setFocusedRow(idx);
-                      setSelectedDownloadId(item.appId);   // antes: setSelectedDownload(item)
+                      setSelectedDownloadId(item.appId);
                       soundService.playActivation?.();
                     }}
                     style={[styles.downloadCard, isFocused && styles.downloadCardFocused]}
@@ -352,10 +416,78 @@ export default function DownloadsExpandedCard({
                   </TouchableOpacity>
                 );
               })}
+
+              {storeActive.map((dl, idx) => {
+                const rowIndex = downloads.length + idx;
+                const isFocused = focusedRow === rowIndex;
+                return (
+                  <TouchableOpacity
+                    key={dl.id}
+                    activeOpacity={0.85}
+                    onPress={() => setFocusedRow(rowIndex)}
+                    style={[styles.downloadCard, isFocused && styles.downloadCardFocused]}
+                  >
+                    {isFocused && <SpinningBorderSearch size={50} spread={1} borderRadius={2} />}
+                    <View style={styles.downloadCardInner}>
+                      {dl.image ? (
+                        <Image source={{ uri: dl.image }} style={styles.downloadIcon} contentFit="cover" />
+                      ) : (
+                        <View style={[styles.downloadIcon, styles.downloadIconFallback]}>
+                          <Ionicons name="cloud-download" size={18} color="rgba(255,255,255,0.6)" />
+                        </View>
+                      )}
+
+                      <View style={styles.downloadMeta}>
+                        <View style={styles.downloadTopRow}>
+                          <Text style={styles.downloadTitle} numberOfLines={1}>{dl.title}</Text>
+                          <View style={styles.platformBadgeSmall}>
+                            <Text style={styles.platformBadgeSmallText}>{dl.sourceName}</Text>
+                          </View>
+                        </View>
+
+                        <View style={styles.progressBarContainer}>
+                          <View style={styles.progressBarTrack}>
+                            <View
+                              style={[
+                                styles.progressBarFill,
+                                { width: `${Math.min(dl.percent || 0, 100)}%` },
+                              ]}
+                            />
+                          </View>
+                        </View>
+
+                        <View style={styles.storeDlFooterRow}>
+                          <Text style={styles.downloadSpeed}>
+                            {dl.status === 'paused'
+                              ? `Paused · ${formatBytes(dl.bytesDownloaded)}`
+                              : dl.status === 'error'
+                                ? `Error: ${dl.error || 'failed'}`
+                                : `${dl.percent.toFixed(0)}% · ${formatBytes(dl.bytesDownloaded)}${dl.totalBytes > 0 ? ` / ${formatBytes(dl.totalBytes)}` : ''}${dl.speedBps > 0 ? ` · ${formatSpeedBps(dl.speedBps)}` : ''}`}
+                          </Text>
+                          <View style={styles.storeDlBtns}>
+                            {dl.status === 'downloading' ? (
+                              <TouchableOpacity style={styles.miniActionBtn} onPress={() => pauseDownload(dl.id)}>
+                                <Ionicons name="pause" size={13} color="#FFF" />
+                              </TouchableOpacity>
+                            ) : (
+                              <TouchableOpacity style={styles.miniActionBtn} onPress={() => resumeDownload(dl.id)}>
+                                <Ionicons name="play" size={13} color="#FFF" />
+                              </TouchableOpacity>
+                            )}
+                            <TouchableOpacity style={styles.miniActionBtn} onPress={() => cancelDownload(dl.id)}>
+                              <Ionicons name="close" size={13} color="#FF7A7A" />
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      </View>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           )}
 
-          {downloads.length === 0 && completedDownloads.length === 0 && (
+          {downloads.length === 0 && storeActive.length === 0 && completedDownloads.length === 0 && storeCompleted.length === 0 && (
             <View style={styles.emptyWrap}>
               <Ionicons name="cloud-download-outline" size={30} color="rgba(255,255,255,0.2)" />
               <Text style={styles.emptyText}>{t('downloads.noDownloads')}</Text>
@@ -363,11 +495,11 @@ export default function DownloadsExpandedCard({
             </View>
           )}
 
-          {completedDownloads.length > 0 && (
+          {(completedDownloads.length > 0 || storeCompleted.length > 0) && (
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>{t('downloads.recentlyInstalled')}</Text>
               {completedDownloads.map((item, idx) => {
-                const rowIndex = downloads.length + idx;
+                const rowIndex = downloads.length + storeActive.length + idx;
                 const isFocused = focusedRow === rowIndex;
                 return (
                   <TouchableOpacity
@@ -393,8 +525,60 @@ export default function DownloadsExpandedCard({
                   </TouchableOpacity>
                 );
               })}
+
+              {storeCompleted.map((dl, idx) => {
+                const rowIndex = downloads.length + storeActive.length + completedDownloads.length + idx;
+                const isFocused = focusedRow === rowIndex;
+                return (
+                  <TouchableOpacity
+                    key={dl.id}
+                    activeOpacity={0.85}
+                    onPress={() => setFocusedRow(rowIndex)}
+                    style={[styles.completedRow, isFocused && styles.completedRowFocused]}
+                  >
+                    {isFocused && <SpinningBorderSearch size={50} spread={1} borderRadius={2} />}
+                    {dl.image ? (
+                      <Image source={{ uri: dl.image }} style={styles.completedIcon} contentFit="cover" />
+                    ) : (
+                      <View style={[styles.completedIcon, styles.completedIconFallback]}>
+                        <Ionicons name="checkmark-circle" size={18} color="#4CD964" />
+                      </View>
+                    )}
+
+                    <View style={{ flex: 1 }}>
+                      <View style={styles.completedTopRow}>
+                        <Text style={styles.completedTitle} numberOfLines={1}>{dl.title}</Text>
+                        <View style={styles.platformBadgeSmall}>
+                          <Text style={styles.platformBadgeSmallText}>{dl.sourceName}</Text>
+                        </View>
+                      </View>
+                      <View style={styles.storeDlFooterRow}>
+                        <Text style={styles.completedStatus}>
+                          {t('downloads.completed')} · {formatBytes(dl.totalBytes || dl.bytesDownloaded)}
+                        </Text>
+                        <View style={styles.storeDlBtns}>
+                          <TouchableOpacity style={styles.miniActionBtn} onPress={() => openFolder(dl.id)}>
+                            <Ionicons name="folder-open-outline" size={13} color="#FFF" />
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[styles.miniActionBtn, { backgroundColor: 'rgba(76,217,100,0.22)' }]}
+                            onPress={() => handleAddStoreDownloadToLibrary(dl)}
+                            disabled={addingId === dl.id}
+                          >
+                            <Ionicons name="add" size={14} color="#4CD964" />
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.miniActionBtn} onPress={() => removeDownload(dl.id)}>
+                            <Ionicons name="trash-outline" size={12} color="rgba(255,255,255,0.65)" />
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           )}
+          </ScrollView>
 
           <View style={styles.footerHints}>
             {downloads.length > 0 && (
@@ -662,4 +846,24 @@ const styles = StyleSheet.create({
   },
   hintItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   hintText: { color: 'rgba(255,255,255,0.85)', fontSize: 15, fontFamily: 'SSTMedium' },
+  storeDlFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 4,
+    gap: 8,
+  },
+  storeDlBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  miniActionBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 5,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

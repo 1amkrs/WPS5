@@ -5,9 +5,9 @@
  */
 
 export type TextFieldSource = 'steam' | 'igdb' | 'rawg' | 'psn' | 'none';
-export type InfoFieldSource = 'psn' | 'igdb' | 'rawg' | 'none';
-export type ArtFieldSource = 'steamgrid' | 'igdb' | 'rawg' | 'psn' | 'none';
-export type LogoFieldSource = 'steamgrid' | 'psn' | 'none';
+export type InfoFieldSource = 'psn' | 'steam' | 'igdb' | 'rawg' | 'none';
+export type ArtFieldSource = 'steamgrid' | 'igdb' | 'steam' | 'rawg' | 'psn' | 'none';
+export type LogoFieldSource = 'steamgrid' | 'steam' | 'psn' | 'none';
 
 export interface FieldSyncPreferences {
   description: TextFieldSource;
@@ -45,12 +45,12 @@ export type SyncFieldKey = keyof FieldSyncPreferences;
 export const FIELD_SOURCE_OPTIONS: Record<SyncFieldKey, string[]> = {
   description: ['steam', 'igdb', 'rawg', 'psn', 'none'],
   rating: ['steam', 'igdb', 'rawg', 'psn', 'none'],
-  publisher: ['psn', 'igdb', 'rawg', 'none'],
-  genres: ['psn', 'igdb', 'rawg', 'none'],
-  releaseDate: ['psn', 'igdb', 'rawg', 'none'],
-  cover: ['steamgrid', 'igdb', 'rawg', 'psn', 'none'],
-  background: ['steamgrid', 'igdb', 'rawg', 'psn', 'none'],
-  logo: ['steamgrid', 'psn', 'none'],
+  publisher: ['psn', 'steam', 'igdb', 'rawg', 'none'],
+  genres: ['psn', 'steam', 'igdb', 'rawg', 'none'],
+  releaseDate: ['psn', 'steam', 'igdb', 'rawg', 'none'],
+  cover: ['steamgrid', 'igdb', 'steam', 'rawg', 'psn', 'none'],
+  background: ['steamgrid', 'igdb', 'steam', 'rawg', 'psn', 'none'],
+  logo: ['steamgrid', 'steam', 'psn', 'none'],
 };
 
 export const SOURCE_LABELS: Record<string, string> = {

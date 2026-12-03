@@ -36,6 +36,13 @@ const http = require('http');
 const GameSessionManager = require('./services/GameSessionManager');
 const gameSessionManager = new GameSessionManager();
 const achievementNotifierService = require('./services/achievementNotifierService.js');
+const StoreDownloadManager = require('./services/downloadManager');
+const {
+  buildSearchQueries,
+  pickBestMatch,
+  pickBestSteamGridAssets,
+} = require('./services/titleMatcher');
+let storeDownloadManager = null;
 
 // Desactivar advertencias de seguridad de Electron en consola de desarrollo
 // (webSecurity se desactiva deliberadamente para permitir la carga de assets locales y de emuladores)
@@ -718,14 +725,17 @@ function persistMetadataCache() {
   }, 1000);
 }
 
-const METADATA_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas
+const METADATA_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas para resultados válidos
+const METADATA_NOT_FOUND_TTL_MS = 30 * 60 * 1000; // 30 minutos para notFound confirmado
+const METADATA_CACHE_MAX_ENTRIES = 500;
 
 function getFromMetadataCache(key) {
   if (!key) return null;
   const normalizedKey = key.trim().toLowerCase();
   const entry = metadataCache[normalizedKey];
   if (!entry) return null;
-  if (Date.now() - (entry.timestamp || 0) > METADATA_CACHE_TTL_MS) {
+  const ttl = entry.data?.notFound ? METADATA_NOT_FOUND_TTL_MS : METADATA_CACHE_TTL_MS;
+  if (Date.now() - (entry.timestamp || 0) > ttl) {
     delete metadataCache[normalizedKey];
     return null;
   }
@@ -739,6 +749,13 @@ function saveToMetadataCache(key, data) {
     timestamp: Date.now(),
     data,
   };
+  const keys = Object.keys(metadataCache);
+  if (keys.length > METADATA_CACHE_MAX_ENTRIES) {
+    keys
+      .sort((a, b) => (metadataCache[a]?.timestamp || 0) - (metadataCache[b]?.timestamp || 0))
+      .slice(0, keys.length - METADATA_CACHE_MAX_ENTRIES)
+      .forEach((k) => delete metadataCache[k]);
+  }
   persistMetadataCache();
 }
 
@@ -890,161 +907,118 @@ async function migrateExistingGamesMedia() {
   }
 }
 
-const normalizeIgdbTitle = (value) => String(value || '')
-  .toLowerCase()
-  .replace(/[®™©]/g, '')
-  .replace(/&/g, 'and')
-  .replace(/[^a-z0-9]+/g, ' ')
-  .replace(/\s+/g, ' ')
-  .trim();
-
 const pickBestIgdbMatch = (games, title) => {
   if (!Array.isArray(games) || games.length === 0) return null;
-  const wanted = normalizeIgdbTitle(title);
-  const exact = games.find((g) => normalizeIgdbTitle(g?.name) === wanted);
-  if (exact) return exact;
-  const prefix = games.find((g) => {
-    const name = normalizeIgdbTitle(g?.name);
-    return name && wanted && (name.startsWith(wanted) || wanted.startsWith(name));
-  });
-  return prefix || games[0];
+  const matched = pickBestMatch(
+    title,
+    games,
+    (g) => g?.name || '',
+    (g) => {
+      const ts = Number(g?.first_release_date);
+      const candidateYear = Number.isFinite(ts) && ts > 0
+        ? new Date(ts * 1000).getUTCFullYear()
+        : null;
+      return {
+        candidateYear,
+        hasRichData: Boolean(g?.cover?.url && g?.summary),
+      };
+    },
+    35,
+  );
+  return matched ? matched.item : null;
 };
 
 const inFlightWorkerRequests = new Map();
 
-async function fetchIgdbFullData(title) {
-  if (!title) return null;
-  const cacheKey = `igdb_raw:${title}`.trim().toLowerCase();
-  const cached = getFromMetadataCache(cacheKey);
+async function fetchWorkerJsonWithQueries(prefix, rawTitle, buildPath, isValidHit) {
+  if (!rawTitle) return null;
+  const queries = buildSearchQueries(rawTitle);
+  if (queries.length === 0) return null;
+
+  const primaryKey = `${prefix}:${queries[0]}`.trim().toLowerCase();
+  const cached = getFromMetadataCache(primaryKey);
   if (cached) {
     if (cached.notFound) return null;
     return cached;
   }
 
-  if (inFlightWorkerRequests.has(cacheKey)) {
-    return inFlightWorkerRequests.get(cacheKey);
+  if (inFlightWorkerRequests.has(primaryKey)) {
+    return inFlightWorkerRequests.get(primaryKey);
   }
 
   const promise = (async () => {
+    let sawTransientError = false;
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 9000);
-      const response = await fetch(`${WORKER_API_BASE}/api/game?title=${encodeURIComponent(title.trim())}`, {
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      if (!response.ok) {
-        saveToMetadataCache(cacheKey, { notFound: true, status: response.status });
-        return null;
+      for (const q of queries) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 9000);
+        try {
+          const response = await fetch(`${WORKER_API_BASE}${buildPath(q)}`, {
+            signal: controller.signal,
+          });
+          clearTimeout(timeout);
+          if (!response.ok) {
+            sawTransientError = true;
+            continue;
+          }
+          const json = await response.json();
+          if (isValidHit(json, q)) {
+            saveToMetadataCache(primaryKey, json);
+            return json;
+          }
+        } catch (err) {
+          clearTimeout(timeout);
+          sawTransientError = true;
+          console.warn(`[${prefix}] Error consultando Worker (${q}):`, err.message);
+        }
       }
-      const json = await response.json();
-      if (json.success && Array.isArray(json.games) && json.games.length > 0) {
-        saveToMetadataCache(cacheKey, json);
-        return json;
-      } else {
-        saveToMetadataCache(cacheKey, { notFound: true });
-        return null;
+
+      if (!sawTransientError) {
+        saveToMetadataCache(primaryKey, { notFound: true });
       }
-    } catch (err) {
-      console.warn('[IGDB] Error consultando Worker:', err.message);
       return null;
     } finally {
-      inFlightWorkerRequests.delete(cacheKey);
+      inFlightWorkerRequests.delete(primaryKey);
     }
   })();
 
-  inFlightWorkerRequests.set(cacheKey, promise);
+  inFlightWorkerRequests.set(primaryKey, promise);
   return promise;
+}
+
+async function fetchIgdbFullData(title) {
+  return fetchWorkerJsonWithQueries(
+    'igdb_raw',
+    title,
+    (q) => `/api/game?title=${encodeURIComponent(q)}`,
+    (json, q) =>
+      Boolean(json?.success && Array.isArray(json.games) && json.games.length > 0 && pickBestIgdbMatch(json.games, q)),
+  );
 }
 
 async function fetchSteamGridFullData(title) {
-  if (!title) return null;
-  const cacheKey = `steamgrid_raw:${title}`.trim().toLowerCase();
-  const cached = getFromMetadataCache(cacheKey);
-  if (cached) {
-    if (cached.notFound) return null;
-    return cached;
-  }
-
-  if (inFlightWorkerRequests.has(cacheKey)) {
-    return inFlightWorkerRequests.get(cacheKey);
-  }
-
-  const promise = (async () => {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 9000);
-      const response = await fetch(`${WORKER_API_BASE}/api/steamgrid?title=${encodeURIComponent(title.trim())}`, {
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      if (!response.ok) {
-        saveToMetadataCache(cacheKey, { notFound: true, status: response.status });
-        return null;
-      }
-      const json = await response.json();
-      if (json.success) {
-        saveToMetadataCache(cacheKey, json);
-        return json;
-      } else {
-        saveToMetadataCache(cacheKey, { notFound: true });
-        return null;
-      }
-    } catch (err) {
-      console.warn('[SteamGridDB] Error consultando Worker:', err.message);
-      return null;
-    } finally {
-      inFlightWorkerRequests.delete(cacheKey);
-    }
-  })();
-
-  inFlightWorkerRequests.set(cacheKey, promise);
-  return promise;
+  return fetchWorkerJsonWithQueries(
+    'steamgrid_raw',
+    title,
+    (q) => `/api/steamgrid?title=${encodeURIComponent(q)}`,
+    (json) =>
+      Boolean(
+        json?.success &&
+        json?.game &&
+        ((Array.isArray(json.grids) && json.grids.length > 0) ||
+          (Array.isArray(json.heroes) && json.heroes.length > 0) ||
+          (Array.isArray(json.logos) && json.logos.length > 0))
+      ),
+  );
 }
 
 async function fetchRawgFullData(title) {
-  if (!title) return null;
-  const cacheKey = `rawg_raw:${title}`.trim().toLowerCase();
-  const cached = getFromMetadataCache(cacheKey);
-  if (cached) {
-    if (cached.notFound) return null;
-    return cached;
-  }
-
-  if (inFlightWorkerRequests.has(cacheKey)) {
-    return inFlightWorkerRequests.get(cacheKey);
-  }
-
-  const promise = (async () => {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 9000);
-      const res = await fetch(`${WORKER_API_BASE}/api/rawg?title=${encodeURIComponent(title.trim())}`, {
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      if (!res.ok) {
-        saveToMetadataCache(cacheKey, { notFound: true, status: res.status });
-        return null;
-      }
-      const json = await res.json();
-      if (json.success) {
-        saveToMetadataCache(cacheKey, json);
-        return json;
-      } else {
-        saveToMetadataCache(cacheKey, { notFound: true });
-        return null;
-      }
-    } catch (err) {
-      console.warn('[RAWG] Error consultando Worker:', err.message);
-      return null;
-    } finally {
-      inFlightWorkerRequests.delete(cacheKey);
-    }
-  })();
-
-  inFlightWorkerRequests.set(cacheKey, promise);
-  return promise;
+  return fetchWorkerJsonWithQueries(
+    'rawg_raw',
+    title,
+    (q) => `/api/rawg?title=${encodeURIComponent(q)}`,
+    (json) => Boolean(json?.success && json?.game),
+  );
 }
 
 function storeBackendLog(...args) {
@@ -3464,6 +3438,22 @@ app.on('second-instance', () => {
 app.whenReady().then(async () => {
   initDB();
   loadMetadataCache();
+  storeDownloadManager = new StoreDownloadManager({
+    userDataDir: app.getPath('userData'),
+    defaultDownloadDir: path.join(app.getPath('downloads'), 'WPS5 Downloads'),
+    onBroadcast: (payload) => {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('store-download-updated', payload);
+        }
+        if (overlayWindow && !overlayWindow.isDestroyed()) {
+          overlayWindow.webContents.send('store-download-updated', payload);
+        }
+      } catch {
+        // ignore
+      }
+    },
+  });
   startStoreBackend();
   startMediaSessionsBridge();
   setupDownloadWatchers();
@@ -3740,13 +3730,16 @@ app.whenReady().then(async () => {
       }
 
       const game = pickBestIgdbMatch(data.games, title);
+      if (!game) {
+        return { success: false, error: 'No se encontró coincidencia fiable en IGDB' };
+      }
 
       const covers = (game.cover?.url ? [game.cover] : []).map(c => ({
         id: `igdb_cover_${c.id || 0}`,
-        url: buildUrl(c.url, 't_cover_big'),
+        url: buildUrl(c.url, 't_cover_big_2x'),
         thumb: buildUrl(c.url, 't_thumb'),
-        width: 264,
-        height: 374,
+        width: 528,
+        height: 748,
         author: null
       }));
 
@@ -5364,7 +5357,8 @@ app.whenReady().then(async () => {
     try {
       const json = await fetchIgdbFullData(title);
       if (json && json.success && json.games && json.games.length > 0) {
-        return { success: true, data: pickBestIgdbMatch(json.games, title) };
+        const best = pickBestIgdbMatch(json.games, title);
+        if (best) return { success: true, data: best };
       }
 
       return { success: false, error: 'No se encontró el juego' };
@@ -5384,18 +5378,7 @@ app.whenReady().then(async () => {
         return { success: false, error: json?.error || 'Juego no encontrado en SteamGridDB' };
       }
 
-      // Portada: prioriza cuadradas 1:1 (quedan mejor en el launcher),
-      // con fallback a la primera disponible.
-      const grids = Array.isArray(json.grids) ? json.grids : [];
-      const squareGrid = grids.find((g) => {
-        const w = Number(g?.width) || 0;
-        const h = Number(g?.height) || 0;
-        return w > 0 && w === h;
-      });
-      const chosenGrid = squareGrid || grids[0];
-      const grid = chosenGrid?.url || chosenGrid?.thumb || null;
-      const hero = json.heroes?.[0]?.url || json.heroes?.[0]?.thumb || null;
-      const logo = json.logos?.[0]?.url || json.logos?.[0]?.thumb || null;
+      const { grid, hero, logo } = pickBestSteamGridAssets(json);
 
       return {
         success: true,
@@ -5832,6 +5815,118 @@ app.whenReady().then(async () => {
       console.error('Error getting Steam download progress:', error);
       return [];
     }
+  });
+
+  // ── IPC: Tienda estilo Hydra (fuentes JSON + gestor de descargas HTTP) ────
+  ipcMain.handle('get-store-sources', async () => {
+    return storeDownloadManager ? storeDownloadManager.getSourcesSummary() : [];
+  });
+
+  ipcMain.handle('add-store-source-url', async (_event, url) => {
+    try {
+      const sources = await storeDownloadManager.addSourceFromUrl(url);
+      return { success: true, sources };
+    } catch (err) {
+      return { success: false, error: err?.message || 'Error al cargar fuente' };
+    }
+  });
+
+  ipcMain.handle('pick-store-source-file', async () => {
+    try {
+      const res = await dialog.showOpenDialog(mainWindow, {
+        title: 'Import JSON sources manifest',
+        properties: ['openFile'],
+        filters: [{ name: 'JSON Manifest', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePaths?.[0]) return { success: false, canceled: true };
+      const sources = storeDownloadManager.addSourceFromFile(res.filePaths[0]);
+      return { success: true, sources };
+    } catch (err) {
+      return { success: false, error: err?.message || 'Error importing file' };
+    }
+  });
+
+  ipcMain.handle('sync-store-source', async (_event, id) => {
+    try {
+      const sources = await storeDownloadManager.syncSource(id);
+      return { success: true, sources };
+    } catch (err) {
+      return { success: false, error: err?.message || 'Error sincronizando fuente' };
+    }
+  });
+
+  ipcMain.handle('toggle-store-source', async (_event, id, enabled) => {
+    return storeDownloadManager ? storeDownloadManager.toggleSource(id, enabled) : [];
+  });
+
+  ipcMain.handle('remove-store-source', async (_event, id) => {
+    return storeDownloadManager ? storeDownloadManager.removeSource(id) : [];
+  });
+
+  ipcMain.handle('match-store-sources', async (_event, title) => {
+    return storeDownloadManager ? storeDownloadManager.matchSourcesForGame(title) : [];
+  });
+
+  ipcMain.handle('get-store-downloads', async () => {
+    if (!storeDownloadManager) return { downloads: [], downloadDir: '' };
+    return {
+      downloads: storeDownloadManager.getPublicDownloads(),
+      downloadDir: storeDownloadManager.getDownloadDir(),
+    };
+  });
+
+  ipcMain.handle('start-store-download', async (_event, opts) => {
+    try {
+      const record = storeDownloadManager.startDownload(opts);
+      return { success: true, download: record };
+    } catch (err) {
+      return { success: false, error: err?.message || 'Error iniciando descarga' };
+    }
+  });
+
+  ipcMain.handle('pause-store-download', async (_event, id) => {
+    const record = storeDownloadManager?.pauseDownload(id);
+    return { success: Boolean(record), download: record };
+  });
+
+  ipcMain.handle('resume-store-download', async (_event, id) => {
+    const record = storeDownloadManager?.resumeDownload(id);
+    return { success: Boolean(record), download: record };
+  });
+
+  ipcMain.handle('cancel-store-download', async (_event, id) => {
+    return { success: Boolean(storeDownloadManager?.cancelDownload(id)) };
+  });
+
+  ipcMain.handle('remove-store-download', async (_event, id) => {
+    return { success: Boolean(storeDownloadManager?.removeDownload(id)) };
+  });
+
+  ipcMain.handle('open-store-download-folder', async (_event, id) => {
+    const dl = storeDownloadManager?.getPublicDownloads().find((d) => d.id === id);
+    if (!dl) return { success: false };
+    if (dl.destPath && fs.existsSync(dl.destPath)) {
+      shell.showItemInFolder(dl.destPath);
+      return { success: true };
+    }
+    if (dl.folderPath && fs.existsSync(dl.folderPath)) {
+      await shell.openPath(dl.folderPath);
+      return { success: true };
+    }
+    return { success: false };
+  });
+
+  ipcMain.handle('select-store-download-dir', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Store Downloads Folder',
+      defaultPath: storeDownloadManager?.getDownloadDir() || app.getPath('downloads'),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) {
+      return { success: false, canceled: true, downloadDir: storeDownloadManager?.getDownloadDir() || '' };
+    }
+    const nextDir = storeDownloadManager.setDownloadDir(res.filePaths[0]);
+    return { success: true, downloadDir: nextDir };
   });
 
   // IPC: Obtener juegos instalados localmente de Epic Games
@@ -6570,4 +6665,5 @@ app.on('before-quit', () => {
     try { watcher.close(); } catch { /* ignore */ }
   }
   downloadWatchers.length = 0;
+  try { storeDownloadManager?.shutdown(); } catch { /* ignore */ }
 });

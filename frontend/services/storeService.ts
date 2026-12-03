@@ -37,7 +37,7 @@ export const LOCAL_FALLBACK_OFFERS: StoreOffer[] = [
     image: 'https://cdn2.steamgriddb.com/hero_thumb/74c12bbaa74d13c2b891cd7673d61370.jpg',
     backgroundImage: 'https://cdn2.steamgriddb.com/hero_thumb/74c12bbaa74d13c2b891cd7673d61370.jpg',
     type: 'offer',
-    url: 'https://www.playstation.com/es-co/games/marvels-spider-man-2/',
+    url: 'https://www.playstation.com/en-us/games/marvels-spider-man-2/',
   },
   {
     id: 'ghost-of-tsushima',
@@ -68,7 +68,7 @@ export const LOCAL_FALLBACK_OFFERS: StoreOffer[] = [
     image: 'https://cdn2.steamgriddb.com/hero/b80be7960918982fceea91afaf4d5e27.png',
     backgroundImage: 'https://cdn2.steamgriddb.com/hero/b80be7960918982fceea91afaf4d5e27.png',
     type: 'release',
-    url: 'https://www.playstation.com/es-co/games/grand-theft-auto-vi/',
+    url: 'https://www.playstation.com/en-us/games/grand-theft-auto-vi/',
   },
   {
     id: 'death-stranding-2',
@@ -77,7 +77,7 @@ export const LOCAL_FALLBACK_OFFERS: StoreOffer[] = [
     image: 'https://cdn2.steamgriddb.com/hero_thumb/5fe904eb5337336c64944610132d5e34.jpg',
     backgroundImage: 'https://cdn2.steamgriddb.com/hero_thumb/5fe904eb5337336c64944610132d5e34.jpg',
     type: 'release',
-    url: 'https://www.playstation.com/es-co/games/marvels-wolverine/',
+    url: 'https://www.playstation.com/en-us/games/marvels-wolverine/',
   },
 ];
 

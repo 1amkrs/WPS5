@@ -43,21 +43,10 @@ export interface PsnMetadata {
 }
 
 /**
- * Mapea el idioma de la app al locale del PlayStation Store para que las
- * descripciones y fichas lleguen localizadas. Si el idioma no se reconoce,
- * se usa 'es-CO' (mismo valor que el backend usa por defecto).
+ * Maps the app language to the PlayStation Store locale. Defaults to 'en-US'.
  */
-export function psnLocaleForLanguage(language?: string | null): string {
-  switch (language) {
-    case 'en':
-      return 'en-US';
-    case 'pt':
-      return 'pt-BR';
-    case 'es':
-      return 'es-CO';
-    default:
-      return 'es-CO';
-  }
+export function psnLocaleForLanguage(_language?: string | null): string {
+  return 'en-US';
 }
 
 // Plataformas sin ficha fiable en el Store moderno (solo indexa PS4/PS5).

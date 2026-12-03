@@ -3,16 +3,9 @@ import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { ConsoleItem } from '../app/(tabs)/index';
-import { isPsnEligiblePlatform } from '../services/psnMetadataService';
-import {
-  fetchIgdbFieldData,
-  fetchPsnFieldData,
-  fetchRawgFieldData,
-  fetchSteamFieldData,
-  type SourceFieldData,
-} from '../services/metadataFields';
+import { fetchAggregatedGameMetadata, type AggregatedGameMetadata } from '../services/metadataAggregator';
 import type { FieldSyncPreferences } from '../services/metadataPreferences';
-import type { Language } from '@/i18n/translations';
+import { getSteamAppId } from '../services/steamLaunchService';
 
 interface GameMetadataSectionProps {
   item: ConsoleItem;
@@ -43,61 +36,57 @@ export const GameMetadataSection = ({ item, language, windowWidth, windowHeight,
   const s = (v: number) => Math.round(v * scale);
 
   const title = item?.title || '';
-  // El Store moderno solo indexa PS4/PS5: en plataformas retro/emuladas los
-  // campos PSN caen a IGDB para no traer el juego homónimo equivocado.
-  const psnEligible = isPsnEligiblePlatform(item?.platform);
-  const eff = (src: string): string => (src === 'psn' && !psnEligible ? 'igdb' : src);
-  const effSources = {
-    description: eff(sources.description),
-    rating: eff(sources.rating),
-    publisher: eff(sources.publisher),
-    genres: eff(sources.genres),
-    releaseDate: eff(sources.releaseDate),
-  };
+  const steamAppId = item ? getSteamAppId(item as any) : null;
+  const platformName = item?.platform || '';
 
-  type SourceKey = 'steam' | 'igdb' | 'rawg' | 'psn';
-  const [sourceData, setSourceData] = React.useState<Record<SourceKey, SourceFieldData | null> | null>(null);
+  const [aggregated, setAggregated] = React.useState<AggregatedGameMetadata | null>(null);
   const [loading, setLoading] = React.useState(false);
-  const prevTitleRef = React.useRef<string | null>(null);
+  const prevKeyRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
-    if (prevTitleRef.current !== title) {
-      prevTitleRef.current = title;
-      setSourceData(null);
+    const requestKey = `${title}::${steamAppId ?? ''}::${platformName}`;
+    if (prevKeyRef.current !== requestKey) {
+      prevKeyRef.current = requestKey;
+      setAggregated(null);
     }
     if (!title) {
       setLoading(false);
       return;
     }
-    const needed = [...new Set(Object.values(effSources))].filter((v) => v !== 'none') as SourceKey[];
-    if (needed.length === 0) {
+    const anyEnabled = [
+      sources.description,
+      sources.rating,
+      sources.publisher,
+      sources.genres,
+      sources.releaseDate,
+    ].some((v) => v !== 'none');
+    if (!anyEnabled) {
       setLoading(false);
       return;
     }
+
     let cancelled = false;
     setLoading(true);
     // debounce: evita pedir fichas mientras se recorre el carrusel
     const timer = setTimeout(() => {
-      Promise.all(
-        needed.map(async (source) => {
-          try {
-            if (source === 'steam') return await fetchSteamFieldData(title, (language as Language) || 'es');
-            if (source === 'igdb') return await fetchIgdbFieldData(title);
-            if (source === 'rawg') return await fetchRawgFieldData(title);
-            return await fetchPsnFieldData(title, language);
-          } catch {
-            return null;
-          }
-        }),
-      ).then((results) => {
-        if (cancelled) return;
-        const next = { steam: null, igdb: null, rawg: null, psn: null } as Record<SourceKey, SourceFieldData | null>;
-        needed.forEach((source, idx) => {
-          next[source] = results[idx];
+      fetchAggregatedGameMetadata({
+        title,
+        steamAppId,
+        platform: platformName,
+        language,
+        syncPreferences: sources,
+        includeArt: false,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setAggregated(res);
+          setLoading(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setAggregated(null);
+          setLoading(false);
         });
-        setSourceData(next);
-        setLoading(false);
-      });
     }, 600);
     return () => {
       cancelled = true;
@@ -105,26 +94,23 @@ export const GameMetadataSection = ({ item, language, windowWidth, windowHeight,
       setLoading(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [title, language, psnEligible, sources.description, sources.rating, sources.publisher, sources.genres, sources.releaseDate]);
+  }, [title, steamAppId, platformName, language, sources.description, sources.rating, sources.publisher, sources.genres, sources.releaseDate]);
 
-  const pick = (key: 'description' | 'rating' | 'publisher' | 'genres' | 'releaseDate') =>
-    sourceData?.[effSources[key] as SourceKey] || null;
-
-  const description = pick('description')?.description || item?.description;
-  const publisher = pick('publisher')?.publisher || null;
-  const releaseDate = formatReleaseDate(pick('releaseDate')?.releaseDate || item?.releaseDate || null);
-  const genresList = pick('genres')?.genres || [];
+  const description = aggregated?.description || item?.description;
+  const publisher = aggregated?.publisher || (item as any)?.publisher || null;
+  const releaseDate = formatReleaseDate(aggregated?.releaseDate || item?.releaseDate || null);
+  const genresList = aggregated?.genres || [];
   const itemGenres = Array.isArray(item?.genres)
     ? item.genres
     : (typeof item?.genres === 'string' ? [item.genres] : []);
   const genres = genresList.length > 0 ? genresList.join(', ') : (itemGenres.length > 0 ? itemGenres.join(', ') : null);
-  const classification = sourceData?.psn?.classification || null;
+  const classification = aggregated?.classification || null;
   const platform = item?.platform
     ? (item.platform === 'Retro' && item.retroSystem ? item.retroSystem : item.platform)
     : null;
 
-  const scoreOutOf5 = pick('rating')?.rating ?? (typeof item?.rating === 'number' ? item.rating : null);
-  const scoreOutOf100 = effSources.rating === 'psn' && scoreOutOf5 != null ? Math.round(scoreOutOf5 * 20) : null;
+  const scoreOutOf5 = aggregated?.rating ?? (typeof item?.rating === 'number' ? item.rating : null);
+  const scoreOutOf100 = aggregated?.resolvedSources?.rating === 'psn' && scoreOutOf5 != null ? Math.round(scoreOutOf5 * 20) : null;
   const filledStars = scoreOutOf5 != null ? Math.round(Math.min(Math.max(scoreOutOf5, 0), 5)) : 0;
 
   const hasContent = description || publisher || releaseDate || genres || classification || platform || scoreOutOf5 != null;

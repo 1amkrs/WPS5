@@ -177,6 +177,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ── Batería de mandos PlayStation (DualShock 4 / DualSense) vía HID ─────────
   // Devuelve [{ vendorId, productId, model, battery (0..1 | null), charging, wired }].
   getPsBatteries: () => ipcRenderer.invoke('get-ps-batteries'),
+  // ── Tienda estilo Hydra: Fuentes JSON y Gestor de Descargas ───────────────
+  getStoreSources: () => ipcRenderer.invoke('get-store-sources'),
+  addStoreSourceUrl: (url) => ipcRenderer.invoke('add-store-source-url', url),
+  pickStoreSourceFile: () => ipcRenderer.invoke('pick-store-source-file'),
+  syncStoreSource: (id) => ipcRenderer.invoke('sync-store-source', id),
+  toggleStoreSource: (id, enabled) => ipcRenderer.invoke('toggle-store-source', id, enabled),
+  removeStoreSource: (id) => ipcRenderer.invoke('remove-store-source', id),
+  matchStoreSources: (title) => ipcRenderer.invoke('match-store-sources', title),
+  getStoreDownloads: () => ipcRenderer.invoke('get-store-downloads'),
+  startStoreDownload: (opts) => ipcRenderer.invoke('start-store-download', opts),
+  pauseStoreDownload: (id) => ipcRenderer.invoke('pause-store-download', id),
+  resumeStoreDownload: (id) => ipcRenderer.invoke('resume-store-download', id),
+  cancelStoreDownload: (id) => ipcRenderer.invoke('cancel-store-download', id),
+  removeStoreDownload: (id) => ipcRenderer.invoke('remove-store-download', id),
+  openStoreDownloadFolder: (id) => ipcRenderer.invoke('open-store-download-folder', id),
+  selectStoreDownloadDir: () => ipcRenderer.invoke('select-store-download-dir'),
+  onStoreDownloadUpdated: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('store-download-updated', listener);
+    return () => ipcRenderer.removeListener('store-download-updated', listener);
+  },
 });
 
 // ── Detección de ventana overlay ────────────────────────────────────────────

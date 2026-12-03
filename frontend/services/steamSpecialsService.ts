@@ -31,7 +31,7 @@ interface SteamFeaturedResponse {
 }
 
 const CORS_PROXY = 'https://api.allorigins.win/raw?url=';
-const STEAM_FEATURED_URL = 'https://store.steampowered.com/api/featuredgcategories/?l=spanish&cc=US';
+const STEAM_FEATURED_URL = 'https://store.steampowered.com/api/featuredgcategories/?l=english&cc=US';
 
 function buildFetchUrl(url: string) {
   const isElectron = typeof window !== 'undefined' && !!(window as any).electronAPI;
@@ -75,7 +75,7 @@ function mapComingSoonItem(item: SteamFeaturedItem): StoreOffer {
   return {
     id: `steam_release_${item.id}`,
     title: item.name,
-    price: formatPrice(item.final_price, item.currency) || 'Próximamente',
+    price: formatPrice(item.final_price, item.currency) || 'Coming Soon',
     image: bestImage(item),
     backgroundImage: appId
       ? `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/library_hero.jpg`

@@ -23,7 +23,6 @@ import Animated, {
 } from 'react-native-reanimated';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { fetchSteamGridData } from '../services/steamGridService';
 import { Video, ResizeMode } from './AppVideo';
 import SpinningBorder from './Spinningborder';
 import SpinningBorderNoticias from './SpinningborderNoticias';
@@ -47,7 +46,7 @@ import { TranslationKey } from '@/i18n/translations';
 import PSIcon from './PSIcon';
 import { PSIcons } from '@/constants/psIcons';
 import { PLATFORMS } from '@/constants/platforms';
-import { enrichAppWithSteamInfo } from '@/services/steamDescriptionService';
+import { fetchAggregatedGameMetadata } from '@/services/metadataAggregator';
 
 interface CardData {
   id: string;
@@ -287,23 +286,30 @@ function AnimatedCard({
         platform: type === 'game' ? platform : undefined,
       };
 
-      if (!appToSave.image && type === 'game') {
+      if (type === 'game') {
         try {
-          const res = (window as any).electronAPI?.fetchSteamGridData
-            ? await (window as any).electronAPI.fetchSteamGridData(title)
-            : await fetchSteamGridData(title);
-          if (res.success && res.data) {
-            if (res.data.grid) appToSave.image = res.data.grid;
-            if (res.data.hero) appToSave.backgroundImage = res.data.hero;
-            if (res.data.logo) appToSave.logo = res.data.logo;
-          }
+          const meta = await fetchAggregatedGameMetadata({
+            title,
+            platform,
+            language,
+            syncPreferences: activeUser?.settings?.syncPreferences,
+            includeArt: true,
+          });
+          if (!appToSave.image && meta.image) appToSave.image = meta.image;
+          if (meta.backgroundImage) appToSave.backgroundImage = meta.backgroundImage;
+          if (meta.logo) appToSave.logo = meta.logo;
+          if (meta.description) appToSave.description = meta.description;
+          if (meta.rating != null) appToSave.rating = meta.rating;
+          if (meta.publisher) appToSave.publisher = meta.publisher;
+          if (meta.genres?.length) appToSave.genres = meta.genres;
+          if (meta.releaseDate) appToSave.releaseDate = meta.releaseDate;
+          if (meta.youtubeId) appToSave.youtubeId = meta.youtubeId;
         } catch (error) {
-          console.error('Error fetching SteamGrid data:', error);
+          console.error('Error fetching game metadata:', error);
         }
       }
 
       if ((window as any).electronAPI?.saveApp) {
-        appToSave = await enrichAppWithSteamInfo(appToSave, activeUser?.settings?.syncPreferences, language);
         await (window as any).electronAPI.saveApp(appToSave);
       }
 

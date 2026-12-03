@@ -23333,8 +23333,8 @@ var cache = null;
 var cacheTime = 0;
 function getConfig() {
   return {
-    locale: process.env.PSN_LOCALE || "es-CO",
-    storePath: process.env.PSN_STORE_PATH || "es-co",
+    locale: process.env.PSN_LOCALE || "en-US",
+    storePath: process.env.PSN_STORE_PATH || "en-us",
     cacheDuration: Number(process.env.CACHE_DURATION_MS || 1e3 * 60 * 60)
   };
 }
@@ -23421,7 +23421,7 @@ function hasDiscount(product) {
 function mapProductToOffer(product, type) {
   const { storePath } = getConfig();
   const price = product.price || {};
-  const finalPrice = price.discountedPrice || price.basePrice || "Ver precio";
+  const finalPrice = price.discountedPrice || price.basePrice || "View Price";
   const originalPrice = hasDiscount(product) ? price.basePrice : void 0;
   return {
     id: product.id,
@@ -23459,26 +23459,6 @@ async function getDeals({ forceRefresh = false } = {}) {
   return deals;
 }
 
-// src/routes/store.js
-var router = (0, import_express.Router)();
-router.get("/deals", async (req, res) => {
-  try {
-    const forceRefresh = req.query.refresh === "1";
-    const deals = await getDeals({ forceRefresh });
-    res.json(deals);
-  } catch (error) {
-    console.error("[StoreRoute] Error obteniendo ofertas:", error);
-    res.status(500).json({ error: "Error obteniendo ofertas de PlayStation Store" });
-  }
-});
-router.get("/health", (_req, res) => {
-  res.json({ status: "ok", service: "wps5-store-api" });
-});
-var store_default = router;
-
-// src/routes/psn.js
-var import_express2 = __toESM(require_express2(), 1);
-
 // src/services/psnMetadataService.js
 var GRAPHQL_URL2 = "https://web.np.playstation.com/api/graphql/v1/op";
 var SEARCH_HASH = "4df6284f982e57bec70f23c77e2c219dc792eb19af7fb3d3a81767aa3f1958aa";
@@ -23491,8 +23471,8 @@ var searchCache = /* @__PURE__ */ new Map();
 var detailsCache = /* @__PURE__ */ new Map();
 function getConfig2() {
   return {
-    locale: process.env.PSN_LOCALE || "es-CO",
-    storePath: (process.env.PSN_STORE_PATH || "es-co").toLowerCase(),
+    locale: process.env.PSN_LOCALE || "en-US",
+    storePath: (process.env.PSN_STORE_PATH || "en-us").toLowerCase(),
     cacheMs: Number(process.env.PSN_METADATA_CACHE_MS || process.env.CACHE_DURATION_MS || 1e3 * 60 * 60)
   };
 }
@@ -23514,7 +23494,7 @@ function cacheSet(map, key, data) {
 }
 function normalizeLocale(input) {
   const fallback = getConfig2().locale;
-  const raw = (input || fallback || "es-CO").trim();
+  const raw = (input || fallback || "en-US").trim();
   const parts = raw.split("-");
   if (parts.length < 2) return fallback;
   return `${parts[0].toLowerCase()}-${parts.slice(1).join("-").toUpperCase()}`;
@@ -23784,16 +23764,122 @@ async function getProductDetails(productId, { locale, route = "product" } = {}) 
   cacheSet(detailsCache, cacheKey, details);
   return details;
 }
-async function getMetadataForName(name, { locale } = {}) {
-  const search = await searchGames(name, { locale, limit: 10 });
-  if (search.results.length === 0) {
-    return { query: name, locale: search.locale, match: null, details: null };
+var NON_GAME_CLASSIFICATIONS = /* @__PURE__ */ new Set([
+  "ADD_ON",
+  "VIRTUAL_CURRENCY",
+  "SEASON_PASS",
+  "AVATAR",
+  "THEME",
+  "IN_GAME_CURRENCY"
+]);
+var EDITION_SUFFIX_RE = /(?:\s*[:\-–—]\s*|\s+)(?:game of the year edition|goty edition|goty|definitive edition|complete edition|ultimate edition|deluxe edition|digital deluxe edition|standard edition|gold edition|legendary edition|anniversary edition|enhanced edition|director'?s cut|remastered|hd remaster|special edition|collector'?s edition)$/i;
+var PSN_NOISE_TERMS = [
+  "soundtrack",
+  "ost",
+  "artbook",
+  "season pass",
+  "expansion pass",
+  "starter pack",
+  "upgrade pack",
+  "virtual currency",
+  "coins",
+  "demo",
+  "trial",
+  "beta",
+  "avatar",
+  "theme"
+];
+function cleanPsnTitleVariants(raw) {
+  const cleaned = String(raw || "").replace(/[®™©]/g, "").replace(/\[[^\]]*\]/g, " ").replace(/\((?:usa|eur|europe|jpn|japan|world|uk|pal|ntsc|rev\s*[a-z0-9.]+|v\d[\d.]*|disc\s*\d+|en(?:,[a-z]{2})*|64-?bit|32-?bit)\)/gi, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) return [];
+  const base = cleaned.replace(EDITION_SUFFIX_RE, "").trim();
+  if (base.length >= 2 && base.toLowerCase() !== cleaned.toLowerCase()) {
+    return [cleaned, base];
   }
-  const best = search.results[0];
-  const details = await getProductDetails(best.id, { locale: search.locale, route: best.route }).catch(() => null);
+  return [cleaned];
+}
+function normalizePsnTitle(value) {
+  return String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[®™©]/g, "").replace(/&/g, " and ").replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+}
+function scorePsnCandidate(query, item) {
+  const qNorm = normalizePsnTitle(query);
+  const cNorm = normalizePsnTitle(item?.name || "");
+  if (!qNorm || !cNorm) return 0;
+  let score = 0;
+  if (cNorm === qNorm) {
+    score = 100;
+  } else {
+    const qTokens = qNorm.split(" ").filter(Boolean);
+    const cTokens = cNorm.split(" ").filter(Boolean);
+    const qSet = new Set(qTokens);
+    const cSet = new Set(cTokens);
+    let overlap = 0;
+    for (const t of qSet) if (cSet.has(t)) overlap++;
+    const union = (/* @__PURE__ */ new Set([...qTokens, ...cTokens])).size || 1;
+    const recall = overlap / (qSet.size || 1);
+    const jaccard = overlap / union;
+    score = recall * 52 + jaccard * 35;
+    if (cNorm.startsWith(qNorm) || qNorm.startsWith(cNorm)) {
+      score += 10 * (Math.min(qNorm.length, cNorm.length) / Math.max(qNorm.length, cNorm.length));
+    }
+    const qNums = qTokens.filter((t) => /^\d+$/.test(t));
+    const cNums = cTokens.filter((t) => /^\d+$/.test(t));
+    if (qNums.length > 0 && cNums.length > 0 && qNums.join(",") !== cNums.join(",")) {
+      score -= 22;
+    } else if (qNums.length === 0 && cNums.length > 0) {
+      if (cNums.some((n) => Number(n) >= 2 && Number(n) <= 20)) score -= 14;
+    }
+  }
+  const cls = String(item?.classification || "").toUpperCase();
+  if (NON_GAME_CLASSIFICATIONS.has(cls)) {
+    score -= 35;
+  } else if (cls === "FULL_GAME" || cls === "GAME") {
+    score += 5;
+  } else if (cls.includes("BUNDLE") && !qNorm.includes("bundle") && !qNorm.includes("collection")) {
+    score -= 6;
+  }
+  for (const term of PSN_NOISE_TERMS) {
+    if (` ${cNorm} `.includes(` ${term} `) && !` ${qNorm} `.includes(` ${term} `)) {
+      score -= 28;
+      break;
+    }
+  }
+  return Math.max(0, Math.round(score * 10) / 10);
+}
+async function getMetadataForName(name, { locale } = {}) {
+  const queries = cleanPsnTitleVariants(name);
+  if (queries.length === 0) {
+    return { query: name, locale: normalizeLocale(locale), match: null, details: null, candidates: [] };
+  }
+  let bestSearch = null;
+  let best = null;
+  let bestScore = 0;
+  for (const q of queries) {
+    const search = await searchGames(q, { locale, limit: 12 });
+    if (!bestSearch) bestSearch = search;
+    for (const candidate of search.results) {
+      const score = scorePsnCandidate(q, candidate);
+      if (!best || score > bestScore) {
+        best = candidate;
+        bestScore = score;
+        bestSearch = search;
+      }
+    }
+    if (best && bestScore >= 75) break;
+  }
+  if (!best || bestScore < 40) {
+    return {
+      query: name,
+      locale: bestSearch?.locale || normalizeLocale(locale),
+      match: null,
+      details: null,
+      candidates: bestSearch?.results || []
+    };
+  }
+  const details = await getProductDetails(best.id, { locale: bestSearch.locale, route: best.route }).catch(() => null);
   return {
     query: name,
-    locale: search.locale,
+    locale: bestSearch.locale,
     match: best,
     details: details || {
       id: best.id,
@@ -23806,10 +23892,10 @@ async function getMetadataForName(name, { locale } = {}) {
       coverUrl: best.coverUrl,
       backgroundUrl: best.backgroundUrl,
       platforms: best.platforms,
-      locale: search.locale,
+      locale: bestSearch.locale,
       url: best.url
     },
-    candidates: search.results
+    candidates: bestSearch.results
   };
 }
 function clearPsnCaches() {
@@ -23817,7 +23903,382 @@ function clearPsnCaches() {
   detailsCache.clear();
 }
 
+// src/services/storeCatalogService.js
+var REQUEST_TIMEOUT_MS2 = 1e4;
+var CATALOG_CACHE_MS = 15 * 60 * 1e3;
+var catalogCache = /* @__PURE__ */ new Map();
+var detailCache = /* @__PURE__ */ new Map();
+function getCached(map, key, ttlMs = CATALOG_CACHE_MS) {
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > ttlMs) {
+    map.delete(key);
+    return null;
+  }
+  return entry.data;
+}
+function setCached(map, key, data) {
+  map.set(key, { data, ts: Date.now() });
+  if (map.size > 150) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
+async function fetchJsonWithTimeout(url, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS2);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function steamLangFromLocale(_locale) {
+  return { steamLang: "english", cc: "US", epicLocale: "en-US" };
+}
+function formatSteamPrice(cents, currency = "USD", isFree = false) {
+  if (isFree || cents === 0) return "Free";
+  if (cents == null) return "View Price";
+  const amount = (cents / 100).toFixed(2);
+  const symbol = currency === "USD" ? "US$" : `${currency} `;
+  return `${symbol}${amount}`;
+}
+function mapSteamFeaturedItem(item, type = "offer", categoryTag = "trending") {
+  const appId = Number(item?.id);
+  if (!appId || !item?.name) return null;
+  const discounted = Boolean(item.discounted && item.discount_percent > 0);
+  const isFree = item.final_price === 0 && !discounted;
+  return {
+    id: `steam_${categoryTag}_${appId}`,
+    title: item.name,
+    price: type === "release" && !item.final_price ? "Coming Soon" : formatSteamPrice(item.final_price, item.currency, isFree),
+    originalPrice: discounted ? formatSteamPrice(item.original_price, item.currency, false) : void 0,
+    discountPercent: discounted ? item.discount_percent : void 0,
+    image: item.large_capsule_image || item.header_image || item.small_capsule_image || `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`,
+    backgroundImage: `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/library_hero.jpg`,
+    logo: `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/logo.png`,
+    type,
+    url: `https://store.steampowered.com/app/${appId}`,
+    source: "steam",
+    steamAppId: appId,
+    isFree,
+    platforms: ["PC"]
+  };
+}
+async function fetchSteamFeaturedCatalog(locale) {
+  const { steamLang, cc } = steamLangFromLocale(locale);
+  const data = await fetchJsonWithTimeout(
+    `https://store.steampowered.com/api/featuredgcategories/?l=${steamLang}&cc=${cc}`
+  );
+  if (!data) return { trending: [], deals: [], upcoming: [], topSellers: [] };
+  const mapList = (arr, type, tag, limit = 18) => (Array.isArray(arr) ? arr : []).map((item) => mapSteamFeaturedItem(item, type, tag)).filter(Boolean).slice(0, limit);
+  const specials = mapList(
+    (data.specials?.items || []).filter((i) => i.discounted),
+    "offer",
+    "special",
+    20
+  );
+  const topSellers = mapList(data.top_sellers?.items, "offer", "top", 20);
+  const newReleases = mapList(data.new_releases?.items, "offer", "new", 16);
+  const comingSoon = mapList(data.coming_soon?.items, "release", "soon", 16);
+  const seen = /* @__PURE__ */ new Set();
+  const trending = [];
+  for (const item of [...topSellers, ...newReleases]) {
+    if (!seen.has(item.steamAppId)) {
+      seen.add(item.steamAppId);
+      trending.push(item);
+    }
+  }
+  return { trending, deals: specials, upcoming: comingSoon, topSellers };
+}
+async function fetchEpicFreeGames(locale) {
+  const { epicLocale } = steamLangFromLocale(locale);
+  const data = await fetchJsonWithTimeout(
+    `https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=${epicLocale}&country=US&allowCountries=US`
+  );
+  const elements = data?.data?.Catalog?.searchStore?.elements;
+  if (!Array.isArray(elements)) return [];
+  const items = [];
+  for (const el of elements) {
+    if (!el?.title || !el?.id) continue;
+    const promo = el.promotions?.promotionalOffers?.[0]?.promotionalOffers?.[0];
+    const upcomingPromo = el.promotions?.upcomingPromotionalOffers?.[0]?.promotionalOffers?.[0];
+    const isCurrentlyFree = Boolean(
+      promo && promo.discountSetting?.discountPercentage === 0
+    );
+    const isUpcomingFree = Boolean(
+      !isCurrentlyFree && upcomingPromo && upcomingPromo.discountSetting?.discountPercentage === 0
+    );
+    if (!isCurrentlyFree && !isUpcomingFree && el.price?.totalPrice?.discountPrice !== 0) {
+      continue;
+    }
+    const keyImages = Array.isArray(el.keyImages) ? el.keyImages : [];
+    const pickImg = (types) => {
+      for (const t of types) {
+        const hit = keyImages.find((img) => img.type === t && img.url);
+        if (hit?.url) return hit.url;
+      }
+      return keyImages[0]?.url || "";
+    };
+    const slug = el.catalogNs?.mappings?.[0]?.pageSlug || el.productSlug || el.urlSlug;
+    const url = slug ? `https://store.epicgames.com/p/${encodeURIComponent(slug)}` : "https://store.epicgames.com/free-games";
+    const origFmt = el.price?.totalPrice?.fmtPrice?.originalPrice;
+    items.push({
+      id: `epic_${el.id}`,
+      title: el.title,
+      price: isCurrentlyFree ? "Free" : isUpcomingFree ? "Free soon" : "Free",
+      originalPrice: isCurrentlyFree && origFmt && origFmt !== "0" ? origFmt : void 0,
+      discountPercent: isCurrentlyFree ? 100 : void 0,
+      image: pickImg(["OfferImageWide", "DieselStoreFrontWide", "Thumbnail", "OfferImageTall"]),
+      backgroundImage: pickImg(["DieselStoreFrontWide", "OfferImageWide", "Featured"]),
+      type: isUpcomingFree ? "release" : "offer",
+      url,
+      source: "epic",
+      isFree: true,
+      platforms: ["PC"],
+      releaseDate: el.effectiveDate ? String(el.effectiveDate).slice(0, 10) : void 0
+    });
+  }
+  return items;
+}
+async function searchSteamCatalog(query, locale) {
+  const { steamLang, cc } = steamLangFromLocale(locale);
+  const data = await fetchJsonWithTimeout(
+    `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(query)}&l=${steamLang}&cc=${cc}`
+  );
+  const items = Array.isArray(data?.items) ? data.items : [];
+  return items.filter((it) => it?.id && it?.name).slice(0, 18).map((it) => {
+    const appId = Number(it.id);
+    const p = it.price || {};
+    const discounted = Boolean(p.discount_percent > 0);
+    const isFree = p.final === 0 && !discounted;
+    return {
+      id: `steam_search_${appId}`,
+      title: it.name,
+      price: p.final != null ? formatSteamPrice(p.final, p.currency || "USD", isFree) : "View Price",
+      originalPrice: discounted && p.initial != null ? formatSteamPrice(p.initial, p.currency || "USD", false) : void 0,
+      discountPercent: discounted ? p.discount_percent : void 0,
+      image: it.tiny_image || `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`,
+      backgroundImage: `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/library_hero.jpg`,
+      logo: `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/logo.png`,
+      type: "offer",
+      url: `https://store.steampowered.com/app/${appId}`,
+      source: "steam",
+      steamAppId: appId,
+      isFree,
+      platforms: ["PC"]
+    };
+  });
+}
+async function getStoreCatalog({ tab = "discover", q = "", locale = "en-US" } = {}) {
+  const cleanQ = String(q || "").trim();
+  const normalizedTab = String(tab || "discover").toLowerCase();
+  const cacheKey = `catalog:${normalizedTab}:${cleanQ.toLowerCase()}:${locale}`;
+  const cached = getCached(catalogCache, cacheKey);
+  if (cached) return cached;
+  if (cleanQ) {
+    const [steamResults, psnRes] = await Promise.all([
+      searchSteamCatalog(cleanQ, locale),
+      searchGames(cleanQ, { locale, limit: 8 }).catch(() => ({ results: [] }))
+    ]);
+    const psnItems = (psnRes?.results || []).map((r) => ({
+      id: `psn_search_${r.id}`,
+      title: r.name,
+      price: r.classificationLabel || "PS Store",
+      image: r.coverUrl,
+      backgroundImage: r.backgroundUrl || r.coverUrl,
+      type: "offer",
+      url: r.url,
+      source: "psn",
+      psnId: r.id,
+      psnRoute: r.route,
+      platforms: r.platforms || ["PS5"]
+    }));
+    const payload2 = {
+      tab: "search",
+      query: cleanQ,
+      featured: steamResults,
+      secondary: psnItems,
+      items: [...steamResults, ...psnItems]
+    };
+    setCached(catalogCache, cacheKey, payload2, 5 * 60 * 1e3);
+    return payload2;
+  }
+  const [steamCatalog, epicFree, psnDeals] = await Promise.all([
+    fetchSteamFeaturedCatalog(locale),
+    fetchEpicFreeGames(locale),
+    getDeals().catch(() => [])
+  ]);
+  const psnNormalized = (Array.isArray(psnDeals) ? psnDeals : []).map((d) => ({
+    ...d,
+    source: "psn"
+  }));
+  let featured = [];
+  let secondary = [];
+  if (normalizedTab === "deals") {
+    featured = steamCatalog.deals;
+    secondary = psnNormalized.filter((d) => d.type === "offer");
+  } else if (normalizedTab === "free") {
+    featured = epicFree;
+    secondary = steamCatalog.trending.filter((g) => g.isFree);
+  } else if (normalizedTab === "upcoming") {
+    featured = steamCatalog.upcoming;
+    secondary = psnNormalized.filter((d) => d.type === "release");
+  } else {
+    featured = steamCatalog.trending.length > 0 ? steamCatalog.trending : psnNormalized.filter((d) => d.type === "offer");
+    secondary = [...epicFree, ...steamCatalog.upcoming].slice(0, 18);
+  }
+  const payload = {
+    tab: normalizedTab,
+    featured,
+    secondary,
+    psnDeals: psnNormalized,
+    items: [...featured, ...secondary]
+  };
+  setCached(catalogCache, cacheKey, payload);
+  return payload;
+}
+function stripHtmlBlock(html) {
+  if (!html) return "";
+  return String(html).replace(/<br\s*\/?>/gi, "\n").replace(/<\/li>/gi, "\n").replace(/<li[^>]*>/gi, "\u2022 ").replace(/<[^>]*>/g, "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+}
+function cleanTitleForSteamLookup(rawTitle) {
+  return String(rawTitle || "").replace(/[®™©]/g, "").replace(/\((?:ps4|ps5|ps4\s*[&y/]\s*ps5|xbox[^)]*|pc|standard|ultimate|deluxe)[^)]*\)/gi, " ").replace(/\b(?:para|for)\s+ps4\s*(?:y|and|&)\s*ps5\b/gi, " ").replace(/\b(?:ps4|ps5)\s+version\b/gi, " ").replace(/\s+/g, " ").trim();
+}
+async function getStoreItemDetails({ steamAppId, psnId, psnRoute = "product", title = "", locale = "en-US" } = {}) {
+  const cacheKey = `detail:${steamAppId || ""}:${psnId || ""}:${title.toLowerCase()}:${locale}`;
+  const cached = getCached(detailCache, cacheKey);
+  if (cached) return cached;
+  const { steamLang, cc } = steamLangFromLocale(locale);
+  let resolvedAppId = steamAppId ? Number(steamAppId) : null;
+  if (!resolvedAppId && title) {
+    const cleaned = cleanTitleForSteamLookup(title);
+    const search = await fetchJsonWithTimeout(
+      `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(cleaned || title)}&l=${steamLang}&cc=${cc}`
+    );
+    const first = search?.items?.[0];
+    if (first?.id) resolvedAppId = Number(first.id);
+  }
+  let steamDetails = null;
+  if (resolvedAppId) {
+    const raw = await fetchJsonWithTimeout(
+      `https://store.steampowered.com/api/appdetails?appids=${resolvedAppId}&l=${steamLang}&cc=${cc}`
+    );
+    const entry = raw?.[String(resolvedAppId)];
+    if (entry?.success && entry.data) {
+      const d = entry.data;
+      steamDetails = {
+        steamAppId: resolvedAppId,
+        title: d.name,
+        description: stripHtmlBlock(d.short_description || d.about_the_game),
+        detailedDescription: stripHtmlBlock(d.about_the_game || d.detailed_description),
+        developers: Array.isArray(d.developers) ? d.developers : [],
+        publishers: Array.isArray(d.publishers) ? d.publishers : [],
+        releaseDate: d.release_date?.date || null,
+        comingSoon: Boolean(d.release_date?.coming_soon),
+        genres: Array.isArray(d.genres) ? d.genres.map((g) => g.description).filter(Boolean) : [],
+        categories: Array.isArray(d.categories) ? d.categories.map((c) => c.description).filter(Boolean) : [],
+        headerImage: d.header_image || null,
+        backgroundImage: `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${resolvedAppId}/library_hero.jpg`,
+        logo: `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${resolvedAppId}/logo.png`,
+        screenshots: Array.isArray(d.screenshots) ? d.screenshots.slice(0, 10).map((s) => ({
+          id: s.id,
+          thumbnail: s.path_thumbnail,
+          full: s.path_full
+        })) : [],
+        movies: Array.isArray(d.movies) ? d.movies.slice(0, 4).map((m) => ({
+          id: m.id,
+          name: m.name,
+          thumbnail: m.thumbnail,
+          mp4: m.mp4?.max || m.mp4?.["480"] || null,
+          webm: m.webm?.max || m.webm?.["480"] || null
+        })) : [],
+        pcRequirements: {
+          minimum: stripHtmlBlock(d.pc_requirements?.minimum),
+          recommended: stripHtmlBlock(d.pc_requirements?.recommended)
+        },
+        metacritic: d.metacritic?.score ?? null,
+        price: d.is_free ? "Free" : d.price_overview?.final_formatted || null,
+        originalPrice: d.price_overview?.discount_percent > 0 ? d.price_overview?.initial_formatted : null,
+        discountPercent: d.price_overview?.discount_percent || null,
+        url: `https://store.steampowered.com/app/${resolvedAppId}`
+      };
+    }
+  }
+  let psnDetails = null;
+  if (psnId) {
+    psnDetails = await getProductDetails(psnId, { locale, route: psnRoute }).catch(() => null);
+  }
+  const combined = {
+    title: steamDetails?.title || psnDetails?.name || title,
+    description: steamDetails?.description || psnDetails?.description || "",
+    detailedDescription: steamDetails?.detailedDescription || psnDetails?.description || "",
+    developers: steamDetails?.developers || [],
+    publishers: steamDetails?.publishers?.length ? steamDetails.publishers : psnDetails?.publisher ? [psnDetails.publisher] : [],
+    releaseDate: steamDetails?.releaseDate || psnDetails?.releaseDate || null,
+    genres: steamDetails?.genres?.length ? steamDetails.genres : psnDetails?.genres || [],
+    categories: steamDetails?.categories || [],
+    steamAppId: steamDetails?.steamAppId || resolvedAppId || null,
+    headerImage: steamDetails?.headerImage || psnDetails?.coverUrl || null,
+    backgroundImage: steamDetails?.backgroundImage || psnDetails?.backgroundUrl || null,
+    logo: steamDetails?.logo || null,
+    screenshots: steamDetails?.screenshots || [],
+    movies: steamDetails?.movies || [],
+    pcRequirements: steamDetails?.pcRequirements || { minimum: "", recommended: "" },
+    metacritic: steamDetails?.metacritic ?? null,
+    communityScore: psnDetails?.communityScore ?? null,
+    price: steamDetails?.price || null,
+    originalPrice: steamDetails?.originalPrice || null,
+    discountPercent: steamDetails?.discountPercent || null,
+    url: psnDetails?.url || steamDetails?.url || null
+  };
+  setCached(detailCache, cacheKey, combined);
+  return combined;
+}
+
+// src/routes/store.js
+var router = (0, import_express.Router)();
+router.get("/deals", async (req, res) => {
+  try {
+    const forceRefresh = req.query.refresh === "1";
+    const deals = await getDeals({ forceRefresh });
+    res.json(deals);
+  } catch (error) {
+    console.error("[StoreRoute] Error obteniendo ofertas:", error);
+    res.status(500).json({ error: "Error obteniendo ofertas de PlayStation Store" });
+  }
+});
+router.get("/catalog", async (req, res) => {
+  try {
+    const { tab, q, locale } = req.query;
+    const catalog = await getStoreCatalog({ tab, q, locale });
+    res.json(catalog);
+  } catch (error) {
+    console.error("[StoreRoute] Error obteniendo cat\xE1logo:", error);
+    res.status(500).json({ error: "Error obteniendo cat\xE1logo de tienda" });
+  }
+});
+router.get("/details", async (req, res) => {
+  try {
+    const { steamAppId, psnId, psnRoute, title, locale } = req.query;
+    const details = await getStoreItemDetails({ steamAppId, psnId, psnRoute, title, locale });
+    res.json(details);
+  } catch (error) {
+    console.error("[StoreRoute] Error obteniendo detalles:", error);
+    res.status(500).json({ error: "Error obteniendo detalles del juego" });
+  }
+});
+router.get("/health", (_req, res) => {
+  res.json({ status: "ok", service: "wps5-store-api" });
+});
+var store_default = router;
+
 // src/routes/psn.js
+var import_express2 = __toESM(require_express2(), 1);
 var router2 = (0, import_express2.Router)();
 function sendError(res, error) {
   const status = Number(error?.status) || 500;

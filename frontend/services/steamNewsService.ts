@@ -96,7 +96,7 @@ const buildThumbnailUrl = (body: PartnerEventBody | undefined): string | undefin
 /**
  * Searches Steam's store for a game by name and returns its numeric appid.
  */
-export const searchSteamAppId = async (gameName: string, language: Language = 'es'): Promise<number | null> => {
+export const searchSteamAppId = async (gameName: string, language: Language = 'en'): Promise<number | null> => {
   try {
     const encoded = encodeURIComponent(gameName);
     const response = await fetch(
@@ -191,7 +191,7 @@ const extractImageFromContents = (contents: string): string | undefined => {
  * Estrategia 1: Partner Events (thumbnails reales por clanid+posterid).
  * Estrategia 2: ISteamNews RSS clásico con parseo de imágenes.
  */
-export const fetchSteamNewsForApp = async (appid: number, language: Language = 'es'): Promise<SteamNewsItem[]> => {
+export const fetchSteamNewsForApp = async (appid: number, language: Language = 'en'): Promise<SteamNewsItem[]> => {
   let events = await fetchSteamEventsForApp(appid, STEAM_LANG_ID[language]);
   if (events.length === 0 && language !== 'en') {
     events = await fetchSteamEventsForApp(appid, STEAM_LANG_ID.en);
@@ -221,7 +221,7 @@ export const fetchSteamNewsForApp = async (appid: number, language: Language = '
 /**
  * High-level helper: search for a game by name on Steam, then fetch its news.
  */
-export const fetchSteamNewsByName = async (gameName: string, language: Language = 'es'): Promise<SteamNewsItem[]> => {
+export const fetchSteamNewsByName = async (gameName: string, language: Language = 'en'): Promise<SteamNewsItem[]> => {
   const appid = await searchSteamAppId(gameName, language);
   if (!appid) return [];
   return fetchSteamNewsForApp(appid, language);
@@ -230,7 +230,7 @@ export const fetchSteamNewsByName = async (gameName: string, language: Language 
 /**
  * Formats a Unix timestamp into a human-readable relative string.
  */
-export const formatSteamDate = (timestamp: number, language: Language = 'es'): string => {
+export const formatSteamDate = (timestamp: number, language: Language = 'en'): string => {
   const locale = STEAM_LOCALE[language];
   const diff = Date.now() / 1000 - timestamp;
   const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });

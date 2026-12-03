@@ -49,6 +49,7 @@ import { OnlineUserFullProfile } from '@/components/OnlineUserFullProfile';
 import SearchView from '@/components/SearchView';
 import SettingsView, { SettingsScreenType } from '@/components/SettingsView';
 import StoreFrontPanel from '@/components/StoreFrontPanel';
+import type { StoreCatalogItem } from '@/services/storeCatalogService';
 import ThemeCharacterOverlay from '@/components/ThemeCharacterOverlay';
 import TrophiesView from '@/components/TrophiesView';
 import VirtualKeyboard from '@/components/VirtualKeyboard';
@@ -453,6 +454,7 @@ export default function ConsoleHome() {
 
 
   const [settingsInitialScreen, setSettingsInitialScreen] = useState<SettingsScreenType>('main');
+  const [settingsInitialAccSection, setSettingsInitialAccSection] = useState(0);
 
   const [settingsTab, setSettingsTab] = useState<'profile' | 'home' | 'sync' | 'support'>('profile');
   // Lectura s�ncrona: si se cargara en un efecto tras montar, el fondo cambiar�a
@@ -758,9 +760,27 @@ export default function ConsoleHome() {
   const [inputMode, setInputMode] = useState<'keyboard' | 'gamepad'>('keyboard');
   const mountTimeRef = useRef(Date.now());
 
-  // --- Datos derivados de storeOffers que necesita useFocusNavigation -------
-  const storeDeals = useMemo(() => storeOffers.filter(o => o.type === 'offer'), [storeOffers]);
-  const storeUpcoming = useMemo(() => storeOffers.filter(o => o.type === 'release'), [storeOffers]);
+  // --- Datos derivados de storeOffers y catálogo activo ---------------------
+  const [storeCatalogRows, setStoreCatalogRows] = useState<{
+    featured: StoreCatalogItem[];
+    secondary: StoreCatalogItem[];
+  } | null>(null);
+  const [focusedStoreItem, setFocusedStoreItem] = useState<StoreCatalogItem | null>(null);
+  const [externalOpenStoreItem, setExternalOpenStoreItem] = useState<StoreCatalogItem | null>(null);
+  const [isStoreModalOpen, setIsStoreModalOpen] = useState(false);
+
+  const handleCatalogRowsChange = useCallback((featured: StoreCatalogItem[], secondary: StoreCatalogItem[]) => {
+    setStoreCatalogRows({ featured, secondary });
+  }, []);
+
+  const storeDeals = useMemo(
+    () => (storeCatalogRows?.featured ?? storeOffers.filter(o => o.type === 'offer')),
+    [storeCatalogRows, storeOffers],
+  );
+  const storeUpcoming = useMemo(
+    () => (storeCatalogRows?.secondary ?? storeOffers.filter(o => o.type === 'release')),
+    [storeCatalogRows, storeOffers],
+  );
 
   // --- Refs para romper dependencia circular con useFocusNavigation ---------
   // handleLaunchApp y otros callbacks se definen m�s abajo pero usan valores
@@ -835,6 +855,13 @@ export default function ConsoleHome() {
     PANEL_WIDGETS,
     storeDeals,
     storeUpcoming,
+    isStoreModalOpen,
+    onOpenStoreItem: (item) => setExternalOpenStoreItem(item as StoreCatalogItem),
+    onOpenStoreSources: () => {
+      setSettingsInitialScreen('accessibility');
+      setSettingsInitialAccSection(10);
+      setSettingsVisible(true);
+    },
     currentData,
     libraryTab,
     mountTimeRef,
@@ -2345,11 +2372,13 @@ export default function ConsoleHome() {
   // Background del StoreFrontPanel: se computa sincr�nicamente para evitar parpadeos
   const storeFocusedBackground = useMemo(() => {
     if (currentData[activeIndex]?.id !== '5') return null;
-    let focused: StoreOffer | undefined;
-    if (gamePanelFocusIndex < 10) {
-      focused = storeDeals[gamePanelFocusIndex];
-    } else if (gamePanelFocusIndex >= 10 && gamePanelFocusIndex < 20) {
-      focused = storeUpcoming[gamePanelFocusIndex - 10];
+    let focused: StoreOffer | undefined = focusedStoreItem ?? undefined;
+    if (!focused) {
+      if (gamePanelFocusIndex < 10) {
+        focused = storeDeals[gamePanelFocusIndex];
+      } else if (gamePanelFocusIndex >= 10 && gamePanelFocusIndex < 20) {
+        focused = storeUpcoming[gamePanelFocusIndex - 10];
+      }
     }
     const focusedSteamAppId = extractSteamAppId(focused);
     return (
@@ -2357,10 +2386,11 @@ export default function ConsoleHome() {
       (focusedSteamAppId
         ? `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${focusedSteamAppId}/library_hero.jpg`
         : null) ||
+      storeDeals[0]?.backgroundImage ||
       storeOffers[0]?.backgroundImage ||
       null
     );
-  }, [gamePanelFocusIndex, currentData, activeIndex, storeOffers]);
+  }, [gamePanelFocusIndex, currentData, activeIndex, storeOffers, storeDeals, storeUpcoming, focusedStoreItem]);
 
   const activeCard = currentData[activeIndex];
   const isLastPlayedCard = activeCard?.isLastPlayed || activeCard?.id === 'last_played';
@@ -3341,6 +3371,17 @@ export default function ConsoleHome() {
                 gamePanelFocusIndex={gamePanelFocusIndex}
                 offers={storeOffers}
                 loading={storeLoading}
+                language={language}
+                externalOpenItem={externalOpenStoreItem}
+                onClearExternalOpenItem={() => setExternalOpenStoreItem(null)}
+                onOpenStoreSettings={() => {
+                  setSettingsInitialScreen('accessibility');
+                  setSettingsInitialAccSection(10);
+                  setSettingsVisible(true);
+                }}
+                onFocusedItemChange={setFocusedStoreItem}
+                onCatalogRowsChange={handleCatalogRowsChange}
+                onModalOpenChange={setIsStoreModalOpen}
               />
             ) : (
               <GameInfoPanel
@@ -3716,6 +3757,7 @@ export default function ConsoleHome() {
         onClose={() => {
           setSettingsVisible(false);
           setSettingsInitialScreen('main');
+          setSettingsInitialAccSection(0);
           setFocusArea('header_avatar');
           setFocusIndex(1);
         }}
@@ -3735,6 +3777,7 @@ export default function ConsoleHome() {
         onSelectAvatarFolder={handleSelectAvatarFolder}
         onToggleSteamAvatar={handleToggleSteamAvatar}
         initialScreen={settingsInitialScreen}
+        initialAccessibilitySection={settingsInitialAccSection}
         onGamesImported={() => loadApps()}
       />
 

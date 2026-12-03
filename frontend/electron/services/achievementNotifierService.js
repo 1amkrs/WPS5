@@ -149,7 +149,7 @@ class AchievementNotifierService {
     this.trophyAssetsDir = null;
     this.userThemesDir = null;
     this.loadedThemeData = null;
-    this.currentLanguage = 'es';
+    this.currentLanguage = 'en';
   }
 
   init(mainWindow, options = {}) {
@@ -553,17 +553,15 @@ class AchievementNotifierService {
         }
       }
     } catch (_) { }
-    return 'es';
+    return 'en';
   }
 
   showTestTrophy(rarity = 'platinum', lang = null) {
-    const currentLang = lang || this.currentLanguage || 'es';
+    const currentLang = lang || this.currentLanguage || 'en';
     const TEST_TITLES = {
-      es: 'Primeros Pasos',
       en: 'First Steps',
-      pt: 'Primeiros Passos',
     };
-    const title = TEST_TITLES[currentLang] || TEST_TITLES.es;
+    const title = TEST_TITLES[currentLang] || TEST_TITLES.en;
 
     this.enqueueTrophy({
       apiName: `test_${rarity}`,

@@ -39,6 +39,7 @@ import { EmulationView } from './EmulationView';
 import { AnimatedSpinningBorderSearch as SpinningBorderSearch, AnimatedSpinningBorderSettings as SpinningBorderSettings } from './AnimatedSpinningBorders';
 import OnlineAuthView from './OnlineAuthView';
 import PSIcon from './PSIcon';
+import StoreSettingsSection from './StoreSettingsSection';
 import ThemeSettingsView from './ThemeSettingsView';
 import UserProfileView, { resolveImageSource } from './UserProfileView';
 import { UserProfile } from './UserSelectScreen';
@@ -198,6 +199,7 @@ interface SettingsViewProps {
   onSelectAvatarFolder?: () => void;
   onToggleSteamAvatar?: () => void;
   initialScreen?: SettingsScreenType;
+  initialAccessibilitySection?: number;
   // Se dispara al presionar Enter / tocar un juego en el perfil (Actividad
   // reciente o Biblioteca). Opcional: si no se pasa, esos items solo se enfocan.
   onGamePress?: (game: any) => void;
@@ -225,6 +227,7 @@ export default function SettingsView({
   onSelectAvatarFolder,
   onToggleSteamAvatar,
   initialScreen = 'main',
+  initialAccessibilitySection = 0,
   onGamePress,
   onGamesImported,
 }: SettingsViewProps) {
@@ -449,12 +452,12 @@ export default function SettingsView({
       setMainFocusIndex(0);
       setSubFocusIndex(0);
       setSubColumnIndex(0);
-      setAccessibilityLeftIndex(0);
+      setAccessibilityLeftIndex(initialAccessibilitySection ?? 0);
       setAccessibilityFocusArea('left');
       setSystemLeftIndex(0);
       setSystemFocusArea('left');
     }
-  }, [visible, initialScreen]);
+  }, [visible, initialScreen, initialAccessibilitySection]);
 
   useEffect(() => {
     if (activeUser) {
@@ -1114,7 +1117,7 @@ export default function SettingsView({
         if (accessibilityFocusArea === 'left') {
           if (e.key === 'ArrowDown') {
             e.preventDefault();
-            setAccessibilityLeftIndex((prev) => Math.min(prev + 1, 9));
+            setAccessibilityLeftIndex((prev) => Math.min(prev + 1, 10));
             setSubFocusIndex(0);
             setSubColumnIndex(0);
             soundService.playNavigation();
@@ -1682,6 +1685,7 @@ export default function SettingsView({
       { id: 'overlay', title: t('settings.overlay') },
       { id: 'trophies', title: t('settings.trophyNotifTitle') },
       { id: 'splash', title: t('settings.steamDeckRepo') },
+      { id: 'storeDownloads', title: 'Store & Downloads' },
     ];
 
     return (
@@ -2996,6 +3000,10 @@ export default function SettingsView({
                   );
                 })}
               </ScrollView>
+            )}
+
+            {accessibilityLeftIndex === 10 && (
+              <StoreSettingsSection s={s} styles={styles} />
             )}
           </View>
         </View>

@@ -29,7 +29,7 @@ const steamMediaInFlight = new Map<string, Promise<{ items: SteamMediaItem[]; ap
  * Obtiene las capturas de pantalla y trailers de un juego en Steam
  * usando el endpoint público de appdetails.
  */
-export const fetchSteamMedia = async (appid: number, language: Language = 'es') => {
+export const fetchSteamMedia = async (appid: number, language: Language = 'en') => {
   try {
     const response = await fetch(
       `https://store.steampowered.com/api/appdetails?appids=${appid}&filters=screenshots,movies&l=${STEAM_API_LANG[language]}`
@@ -81,7 +81,7 @@ export const fetchSteamMedia = async (appid: number, language: Language = 'es') 
  * Busca el appid de un juego por nombre y luego obtiene sus capturas/trailers.
  * Usa caché en memoria (30 min) y deduplicación de peticiones in-flight.
  */
-export const fetchSteamMediaByName = async (gameName: string, language: Language = 'es') => {
+export const fetchSteamMediaByName = async (gameName: string, language: Language = 'en') => {
   const cacheKey = `${gameName.trim().toLowerCase()}:${language}`;
 
   // 1. Caché en memoria
@@ -139,7 +139,7 @@ export const resolveGameScreenshots = async (
 ): Promise<SteamMediaItem[]> => {
   const platform = (opts.platform || '').trim().toLowerCase();
   const useSteam = !platform || platform === 'pc';
-  const lang = opts.language || 'es';
+  const lang = opts.language || 'en';
   const cacheKey = `${title.trim().toLowerCase()}:${platform}:${lang}`;
 
   // 1. Caché en memoria

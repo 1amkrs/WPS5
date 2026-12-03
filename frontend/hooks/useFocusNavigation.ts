@@ -87,6 +87,9 @@ export interface UseFocusNavigationOptions {
   // Datos calculados derivados de storeOffers
   storeDeals: StoreOffer[];
   storeUpcoming: StoreOffer[];
+  isStoreModalOpen?: boolean;
+  onOpenStoreItem?: (item: StoreOffer) => void;
+  onOpenStoreSources?: () => void;
 
   // Datos de useLibrary
   currentData: ConsoleItem[];
@@ -372,6 +375,7 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
       if (o.isMediaGalleryVisible) return;
       if (o.isTrophiesVisible) return;
       if (o.isDetailVisible || o.isLibraryDetailVisible) return;
+      if (o.isStoreModalOpen) return;
       if (o.deleteConfirmItem) return;
 
       if (ilfpo) {
@@ -803,12 +807,14 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
         } else if (fa === 'game_panel') {
           if (activeItem?.id === '5') {
             if (gpfi < 10) {
-              // Deals row
-              const nextIdx = Math.min(gpfi + 1, o.storeDeals.length - 1);
+              // Deals / featured row (0..9)
+              const maxIdx = Math.max(0, Math.min(o.storeDeals.length, 10) - 1);
+              const nextIdx = Math.min(gpfi + 1, maxIdx);
               setGamePanelFocusIndex(nextIdx);
             } else if (gpfi >= 10 && gpfi < 20) {
-              // Upcoming row
-              const nextIdx = Math.min(gpfi + 1, 10 + o.storeUpcoming.length - 1);
+              // Upcoming / secondary row (10..19)
+              const maxIdx = 10 + Math.max(0, Math.min(o.storeUpcoming.length, 10) - 1);
+              const nextIdx = Math.min(gpfi + 1, maxIdx);
               setGamePanelFocusIndex(nextIdx);
             }
           } else {
@@ -955,15 +961,9 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
           }
         } else if (fa === 'game_panel') {
           if (activeItem?.id === '5') {
-            if (gpfi < 10) {
-              if (o.storeUpcoming.length > 0) {
-                const targetCol = Math.min(gpfi, o.storeUpcoming.length - 1);
-                setGamePanelFocusIndex(10 + targetCol);
-              } else {
-                setGamePanelFocusIndex(20);
-              }
-            } else if (gpfi >= 10 && gpfi < 20) {
-              setGamePanelFocusIndex(20);
+            if (gpfi < 10 && o.storeUpcoming.length > 0) {
+              const targetCol = Math.min(gpfi, Math.min(o.storeUpcoming.length, 10) - 1);
+              setGamePanelFocusIndex(10 + targetCol);
             }
           } else {
             if (gpfi === 0) {
@@ -1153,12 +1153,19 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
           if (activeItem?.id === '5') {
             if (gpfi < 10) {
               const deal = o.storeDeals[gpfi];
-              if (deal && deal.url) Linking.openURL(deal.url);
+              if (deal) {
+                if (o.onOpenStoreItem) o.onOpenStoreItem(deal);
+                else if (deal.url) Linking.openURL(deal.url);
+              }
             } else if (gpfi >= 10 && gpfi < 20) {
               const item = o.storeUpcoming[gpfi - 10];
-              if (item && item.url) Linking.openURL(item.url);
+              if (item) {
+                if (o.onOpenStoreItem) o.onOpenStoreItem(item);
+                else if (item.url) Linking.openURL(item.url);
+              }
             } else if (gpfi === 20) {
-              Linking.openURL('https://store.playstation.com');
+              if (o.onOpenStoreSources) o.onOpenStoreSources();
+              else Linking.openURL('https://store.playstation.com');
             }
           } else {
             if (gpfi === 0) {
@@ -1359,7 +1366,16 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
     } else if (focusArea !== 'game_panel') {
       mainScrollRef.current.scrollTo({ y: 0, animated: true });
     } else {
-      if (gamePanelFocusIndex === 0 || gamePanelFocusIndex === 1) {
+      const isStoreActive = optionsRef.current.currentData[activeIndex]?.id === '5';
+      if (isStoreActive) {
+        if (gamePanelFocusIndex < 10) {
+          mainScrollRef.current.scrollTo({ y: 0, animated: true });
+        } else if (gamePanelFocusIndex < 20) {
+          mainScrollRef.current.scrollTo({ y: 240, animated: true });
+        } else {
+          mainScrollRef.current.scrollTo({ y: 380, animated: true });
+        }
+      } else if (gamePanelFocusIndex === 0 || gamePanelFocusIndex === 1) {
         mainScrollRef.current.scrollTo({ y: 0, animated: true });
       } else if (gamePanelFocusIndex === 2 || gamePanelFocusIndex === 3) {
         mainScrollRef.current.scrollTo({ y: 220, animated: true });

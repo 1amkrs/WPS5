@@ -2,15 +2,8 @@
  * Catálogo de consolas emulables + envoltorios IPC para detección de
  * ejecutables, carpetas de BIOS y escaneo de ROMs.
  */
-import { resolveFieldSyncPreferences } from './metadataPreferences';
-import {
-  fetchIgdbFieldData,
-  fetchPsnFieldData,
-  fetchRawgFieldData,
-  fetchSteamFieldData,
-} from './metadataFields';
-import { isPsnEligiblePlatform } from './psnMetadataService';
-import { fetchSteamGridData } from './steamGridService';
+import { fetchAggregatedGameMetadata, mapWithConcurrency } from './metadataAggregator';
+import { cleanGameTitle } from './titleMatcher';
 
 export type EmulatorId = 'ps1' | 'ps2' | 'ps3' | 'psp' | 'gcwii' | 'retroarch' | 'switch';
 
@@ -316,47 +309,22 @@ export async function importRomsToLauncher(
   existingPaths: Set<string>,
   opts: { language?: string | null; rawPrefs?: unknown } = {},
 ): Promise<{ added: number; addedPaths: string[] }> {
-  const prefs = resolveFieldSyncPreferences(opts.rawPrefs);
-  const psnEligible = isPsnEligiblePlatform(def.platform);
-  const eff = (src: string, isArt: boolean): string =>
-    src === 'psn' && !psnEligible ? (isArt ? 'none' : 'igdb') : src;
-  const effPrefs = {
-    description: eff(prefs.description, false),
-    rating: eff(prefs.rating, false),
-    publisher: eff(prefs.publisher, false),
-    genres: eff(prefs.genres, false),
-    releaseDate: eff(prefs.releaseDate, false),
-    cover: eff(prefs.cover, true),
-    background: eff(prefs.background, true),
-    logo: eff(prefs.logo, true),
-  };
-  const needSteam = effPrefs.description === 'steam' || effPrefs.rating === 'steam';
-  const needIgdb = ['description', 'rating', 'publisher', 'genres', 'releaseDate', 'cover', 'background']
-    .some((k) => (effPrefs as Record<string, string>)[k] === 'igdb');
-  const needRawg = ['description', 'rating', 'publisher', 'genres', 'releaseDate', 'cover', 'background']
-    .some((k) => (effPrefs as Record<string, string>)[k] === 'rawg');
-  const needPsn = Object.values(effPrefs).includes('psn');
-  const needSteamGrid = effPrefs.cover === 'steamgrid' || effPrefs.background === 'steamgrid' || effPrefs.logo === 'steamgrid';
-  const language = (opts.language || 'es') as 'es' | 'en' | 'pt';
-
+  const language = 'en' as const;
   const pending = roms.filter((rom) => !existingPaths.has(rom.path.toLowerCase()));
 
   const buildApp = async (rom: ScannedRom): Promise<{ app: any; path: string } | null> => {
     try {
-      const title = romDisplayName(rom.name);
+      const rawDisplay = romDisplayName(rom.name);
+      const title = cleanGameTitle(rawDisplay).clean || rawDisplay;
       const retroSystem = retroSystemForRom(def, rom.extension);
-      const [steamData, igdbData, rawgData, psnData, steamGridRes] = await Promise.all([
-        needSteam ? fetchSteamFieldData(title, language).catch(() => null) : Promise.resolve(null),
-        needIgdb ? fetchIgdbFieldData(title).catch(() => null) : Promise.resolve(null),
-        needRawg ? fetchRawgFieldData(title).catch(() => null) : Promise.resolve(null),
-        needPsn ? fetchPsnFieldData(title, language).catch(() => null) : Promise.resolve(null),
-        needSteamGrid
-          ? (api()?.fetchSteamGridData
-            ? api().fetchSteamGridData(title).catch(() => null)
-            : fetchSteamGridData(title).catch(() => null))
-          : Promise.resolve(null),
-      ]);
-      const bySource: Record<string, any> = { steam: steamData, igdb: igdbData, rawg: rawgData, psn: psnData };
+      const meta = await fetchAggregatedGameMetadata({
+        title,
+        platform: def.platform,
+        language,
+        syncPreferences: opts.rawPrefs,
+        includeArt: true,
+      });
+
       const gameId = def.id === 'ps3' ? extractPs3GameId(rom.path) : null;
       const appToSave: any = {
         title,
@@ -366,46 +334,26 @@ export async function importRomsToLauncher(
         platform: def.platform,
         ...(retroSystem ? { retroSystem } : {}),
         ...(gameId ? { gameId } : {}),
-        image: '',
+        image: meta.image || '',
         playtimeMinutes: 0,
         playtime_forever: 0,
       };
-      const desc = bySource[effPrefs.description]?.description;
-      if (desc) appToSave.description = desc;
-      const rating = bySource[effPrefs.rating]?.rating;
-      if (rating != null) appToSave.rating = rating;
-      const publisher = bySource[effPrefs.publisher]?.publisher;
-      if (publisher) appToSave.publisher = publisher;
-      const genres = bySource[effPrefs.genres]?.genres;
-      if (genres?.length) appToSave.genres = genres;
-      const releaseDate = bySource[effPrefs.releaseDate]?.releaseDate;
-      if (releaseDate) appToSave.releaseDate = releaseDate;
-      if (effPrefs.description === 'igdb' && igdbData?.youtubeId) appToSave.youtubeId = igdbData.youtubeId;
+      if (meta.description) appToSave.description = meta.description;
+      if (meta.rating != null) appToSave.rating = meta.rating;
+      if (meta.publisher) appToSave.publisher = meta.publisher;
+      if (meta.genres?.length) appToSave.genres = meta.genres;
+      if (meta.releaseDate) appToSave.releaseDate = meta.releaseDate;
+      if (meta.youtubeId) appToSave.youtubeId = meta.youtubeId;
+      if (meta.backgroundImage) appToSave.backgroundImage = meta.backgroundImage;
+      if (meta.logo) appToSave.logo = meta.logo;
 
-      if (effPrefs.cover === 'steamgrid') {
-        if (steamGridRes?.success && steamGridRes.data?.grid) appToSave.image = steamGridRes.data.grid;
-      } else {
-        const cover = bySource[effPrefs.cover]?.coverUrl;
-        if (cover) appToSave.image = cover;
-      }
-      if (effPrefs.background === 'steamgrid') {
-        if (steamGridRes?.success && steamGridRes.data?.hero) appToSave.backgroundImage = steamGridRes.data.hero;
-      } else {
-        const bg = bySource[effPrefs.background]?.backgroundUrl;
-        if (bg) appToSave.backgroundImage = bg;
-      }
-      if (effPrefs.logo === 'steamgrid') {
-        if (steamGridRes?.success && steamGridRes.data?.logo) appToSave.logo = steamGridRes.data.logo;
-      } else if (effPrefs.logo === 'psn' && psnData?.coverUrl) {
-        appToSave.logo = psnData.coverUrl;
-      }
       return { app: appToSave, path: rom.path };
     } catch {
       return null;
     }
   };
 
-  const built = await Promise.all(pending.map(buildApp));
+  const built = await mapWithConcurrency(pending, 3, buildApp);
 
   let added = 0;
   const addedPaths: string[] = [];

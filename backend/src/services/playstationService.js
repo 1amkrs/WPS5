@@ -26,8 +26,8 @@ let cacheTime = 0;
 
 function getConfig() {
   return {
-    locale: process.env.PSN_LOCALE || 'es-CO',
-    storePath: process.env.PSN_STORE_PATH || 'es-co',
+    locale: process.env.PSN_LOCALE || 'en-US',
+    storePath: process.env.PSN_STORE_PATH || 'en-us',
     cacheDuration: Number(process.env.CACHE_DURATION_MS || 1000 * 60 * 60),
   };
 }
@@ -134,7 +134,7 @@ function hasDiscount(product) {
 function mapProductToOffer(product, type) {
   const { storePath } = getConfig();
   const price = product.price || {};
-  const finalPrice = price.discountedPrice || price.basePrice || 'Ver precio';
+  const finalPrice = price.discountedPrice || price.basePrice || 'View Price';
   const originalPrice = hasDiscount(product) ? price.basePrice : undefined;
 
   return {

@@ -53,7 +53,7 @@ export interface UserSettings {
   wallpaperPath?: string;
   avatarPath?: string;
   invertTransitionDirection?: boolean;
-  language?: 'es' | 'en' | 'pt';
+  language?: 'en';
   storeSource?: 'ps5' | 'steam';
   raUsername?: string;
   raApiKey?: string;
