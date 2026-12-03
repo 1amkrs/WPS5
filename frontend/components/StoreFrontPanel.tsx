@@ -19,6 +19,7 @@ import {
 } from '../services/storeCatalogService';
 import { useTranslation } from '@/contexts/LanguageContext';
 import { useAnimClockReady, useLauncherSettled } from '@/hooks/useLauncherSettled';
+import { useStoreDownloads } from '@/hooks/useStoreDownloads';
 import StoreGameDetailModal from './StoreGameDetailModal';
 
 interface StoreFrontPanelProps {
@@ -34,6 +35,7 @@ interface StoreFrontPanelProps {
   externalOpenItem?: StoreCatalogItem | null;
   onClearExternalOpenItem?: () => void;
   onOpenStoreSettings?: () => void;
+  onOpenDownloads?: () => void;
   onFocusedItemChange?: (item: StoreCatalogItem | null) => void;
   onCatalogRowsChange?: (featured: StoreCatalogItem[], secondary: StoreCatalogItem[]) => void;
   onModalOpenChange?: (isOpen: boolean) => void;
@@ -127,6 +129,7 @@ export const StoreFrontPanel = ({
   externalOpenItem,
   onClearExternalOpenItem,
   onOpenStoreSettings,
+  onOpenDownloads,
   onFocusedItemChange,
   onCatalogRowsChange,
   onModalOpenChange,
@@ -134,6 +137,7 @@ export const StoreFrontPanel = ({
   const primaryScrollRef = useRef<ScrollView>(null);
   const secondaryScrollRef = useRef<ScrollView>(null);
   const { t } = useTranslation();
+  const { activeDownloads } = useStoreDownloads();
 
   const [failedLogos, setFailedLogos] = useState<Record<string, boolean>>({});
   const [activeTab, setActiveTab] = useState<StoreTabId>('discover');
@@ -451,6 +455,18 @@ export const StoreFrontPanel = ({
                 </TouchableOpacity>
               ) : null}
             </View>
+
+            {onOpenDownloads ? (
+              <TouchableOpacity
+                onPress={onOpenDownloads}
+                style={[styles.sourcesBtn, { height: s(36), paddingHorizontal: s(14) }]}
+              >
+                <Ionicons name="cloud-download-outline" size={s(15)} color="#FFF" />
+                <Text style={[styles.sourcesBtnText, { fontSize: s(13) }]}>
+                  {activeDownloads.length > 0 ? `Downloads (${activeDownloads.length})` : 'Downloads'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         </View>
 
@@ -508,6 +524,7 @@ export const StoreFrontPanel = ({
         language={language}
         onClose={() => setDetailItem(null)}
         onOpenStoreSettings={onOpenStoreSettings}
+        onOpenDownloads={onOpenDownloads}
         onWishlistChanged={() => setWishlistTick((n) => n + 1)}
       />
     </Animated.View>

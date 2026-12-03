@@ -30,6 +30,7 @@ import Animated, { cancelAnimation, Easing, Extrapolation, FadeIn, FadeInDown, F
 
 // WPS5 UI Expansion Components
 import DeleteConfirmView from '@/components/DeleteConfirmView';
+import DownloadsView from '@/components/DownloadsView';
 import FloatingSystemNav from '@/components/FloatingSystemNav';
 import GameContextMenu from '@/components/GameContextMenu';
 import GameDetailView from '@/components/GameDetailView';
@@ -414,6 +415,7 @@ export default function ConsoleHome() {
   // Vista de trofeos: se abre desde el widget de logros del panel del juego
   // o del detalle del juego.
   const [isTrophiesVisible, setTrophiesVisible] = useState(false);
+  const [isDownloadsViewVisible, setDownloadsViewVisible] = useState(false);
   const [trophiesItem, setTrophiesItem] = useState<ConsoleItem | null>(null);
   const [isWelcomeSettingsVisible, setWelcomeSettingsVisible] = useState(false);
   const [widgetVisibility, setWidgetVisibility] = useState<WidgetVisibility>(() => loadWidgetVisibility());
@@ -529,6 +531,7 @@ export default function ConsoleHome() {
     isFavoritesVisible ||
     isMediaGalleryVisible ||
     isTrophiesVisible ||
+    isDownloadsViewVisible ||
     isWelcomeSettingsVisible;
 
   useEffect(() => {
@@ -832,6 +835,7 @@ export default function ConsoleHome() {
     isSearchVisible,
     isMediaGalleryVisible,
     isTrophiesVisible,
+    isDownloadsViewVisible,
     isDetailVisible,
     isLibraryDetailVisible,
     isContextMenuOpen,
@@ -862,6 +866,7 @@ export default function ConsoleHome() {
       setSettingsInitialAccSection(10);
       setSettingsVisible(true);
     },
+    setDownloadsViewVisible,
     currentData,
     libraryTab,
     mountTimeRef,
@@ -1569,8 +1574,9 @@ export default function ConsoleHome() {
       setIsMusicCardOpen(true);
       soundService.playActivation?.();
     } else if (idx === 5) {
-      // Descargas ? abrir card de descargas expandida
-      setIsDownloadsCardOpen(true);
+      // Downloads -> open full-screen PS5 Downloads View instead of popup
+      setFocusArea('main_carousel');
+      setDownloadsViewVisible(true);
       soundService.playActivation?.();
     } else if (idx === 6) {
       // Sonido ? abrir card de sonido expandida
@@ -2466,13 +2472,17 @@ export default function ConsoleHome() {
     const timer = setTimeout(() => {
       const node = carouselSectionRef.current;
       if (!node) return;
-      const apply = (top: number) => {
-        if (Number.isFinite(top)) setCarouselClipBottom(Math.round(top + CARD_SIZE + 80));
+      const apply = (top: number, bottom?: number) => {
+        if (Number.isFinite(top)) {
+          const cap = Math.round(top + CARD_SIZE + 28);
+          setCarouselClipBottom(Number.isFinite(bottom) ? Math.min(Math.round(bottom as number), cap) : cap);
+        }
       };
       if (Platform.OS === 'web' && typeof node.getBoundingClientRect === 'function') {
-        apply(node.getBoundingClientRect().top);
+        const rect = node.getBoundingClientRect();
+        apply(rect.top, rect.bottom);
       } else if (typeof node.measureInWindow === 'function') {
-        node.measureInWindow((_x: number, y: number) => apply(y));
+        node.measureInWindow((_x: number, y: number, _w: number, h: number) => apply(y, h ? y + h : undefined));
       }
     }, 450);
     return () => clearTimeout(timer);
@@ -3187,8 +3197,23 @@ export default function ConsoleHome() {
             </RadarFocusWrapper>
 
             {/* Avatar / Profile � RadarFocusWrapper */}
+            {/* Downloads Icon */}
+            <RadarFocusWrapper id="hdr-downloads" isFocused={focusArea === 'header_avatar' && focusIndex === 2} size={52} innerSize={40} borderRadius="50%">
+              <TouchableOpacity
+                style={[styles.headerIconBtn, focusArea === 'header_avatar' && focusIndex === 2 && styles.headerIconBtnFocused]}
+                activeOpacity={0.7}
+                onPress={() => { setFocusArea('header_avatar'); setFocusIndex(2); setDownloadsViewVisible(true); }}
+              >
+                <Ionicons
+                  name="cloud-download-outline"
+                  size={22}
+                  color={focusArea === 'header_avatar' && focusIndex === 2 ? '#000' : '#FFF'}
+                />
+              </TouchableOpacity>
+            </RadarFocusWrapper>
+
             <View style={{ position: 'relative' }}>
-              <RadarFocusWrapper id="hdr-avatar" isFocused={focusArea === 'header_avatar' && focusIndex === 2} size={52} innerSize={36} borderRadius="50%">
+              <RadarFocusWrapper id="hdr-avatar" isFocused={focusArea === 'header_avatar' && focusIndex === 3} size={52} innerSize={36} borderRadius="50%">
                 <TouchableOpacity
                   id="avatar-btn"
                   onPress={() => {
@@ -3379,6 +3404,7 @@ export default function ConsoleHome() {
                   setSettingsInitialAccSection(10);
                   setSettingsVisible(true);
                 }}
+                onOpenDownloads={() => setDownloadsViewVisible(true)}
                 onFocusedItemChange={setFocusedStoreItem}
                 onCatalogRowsChange={handleCatalogRowsChange}
                 onModalOpenChange={setIsStoreModalOpen}
@@ -3427,7 +3453,7 @@ export default function ConsoleHome() {
           theme={visualTheme}
           visible={showThemeForeground}
           bleed={BG_SLIDE_PX}
-          clipBottom={clipForegroundToCarousel ? (carouselClipBottom ?? CARD_SIZE + 80 + Math.round(windowHeight * 0.12)) : null}
+          clipBottom={clipForegroundToCarousel ? (carouselClipBottom ?? CARD_SIZE + 28 + Math.round(windowHeight * 0.12)) : null}
         />
       </Animated.View>
 
@@ -3547,6 +3573,25 @@ export default function ConsoleHome() {
         gamepadConnected={gamepadInfo.connected}
         initialItem={trophiesItem}
         libraryGames={games}
+      />
+
+      <DownloadsView
+        visible={isDownloadsViewVisible}
+        onClose={() => setDownloadsViewVisible(false)}
+        onOpenStoreSettings={() => {
+          setSettingsInitialScreen('accessibility');
+          setSettingsInitialAccSection(10);
+          setSettingsVisible(true);
+        }}
+        onOpenStore={() => {
+          const storeIdx = currentData.findIndex((item) => item.id === '5');
+          if (storeIdx >= 0) {
+            setActiveTab('Games');
+            setActiveIndex(storeIdx);
+            setFocusArea('main_carousel');
+            setFocusIndex(storeIdx);
+          }
+        }}
       />
 
       <RandomSelectorView

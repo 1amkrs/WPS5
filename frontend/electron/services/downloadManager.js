@@ -7,6 +7,57 @@ const https = require('https');
 const { URL } = require('url');
 const { scoreTitleMatch, cleanGameTitle } = require('./titleMatcher');
 
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function stripBom(text) {
+  return String(text || '').replace(/^\uFEFF/, '');
+}
+
+async function fetchJsonManifest(targetUrl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  const headers = {
+    'User-Agent': BROWSER_USER_AGENT,
+    Accept: 'application/json, text/plain, */*',
+    'Accept-Language': 'en-US,en;q=0.9',
+  };
+
+  try {
+    let netFetch = null;
+    try {
+      const electron = require('electron');
+      if (typeof electron?.net?.fetch === 'function') {
+        netFetch = electron.net.fetch;
+      }
+    } catch {
+      // not running inside Electron main process
+    }
+
+    const performFetch = async (fn) => {
+      const res = await fn(targetUrl, { signal: controller.signal, headers });
+      if (!res.ok) {
+        const err = new Error(`Source responded with status ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+      const text = await res.text();
+      return JSON.parse(stripBom(text));
+    };
+
+    try {
+      return await performFetch(fetch);
+    } catch (err) {
+      if (netFetch && (err?.status === 403 || !err?.status)) {
+        return await performFetch(netFetch);
+      }
+      throw err;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Gestor de fuentes JSON (formato Hydra) y descargas HTTP/HTTPS para la tienda de WPS5.
  * No incluye fuentes precargadas: el usuario importa sus propias listas JSON o archivos locales.
@@ -115,11 +166,12 @@ class StoreDownloadManager {
   // ── Fuentes estilo Hydra (JSON manifests) ─────────────────────────────────
 
   normalizeManifest(raw, fallbackName) {
-    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.downloads)) {
+    const downloadsList = Array.isArray(raw) ? raw : raw?.downloads;
+    if (!raw || typeof raw !== 'object' || !Array.isArray(downloadsList)) {
       throw new Error('Invalid source format: expected { name, downloads: [...] }');
     }
-    const name = String(raw.name || fallbackName || 'Custom Source').trim();
-    const entries = raw.downloads
+    const name = String((!Array.isArray(raw) && raw.name) || fallbackName || 'Custom Source').trim();
+    const entries = downloadsList
       .filter((it) => it && typeof it.title === 'string' && Array.isArray(it.uris) && it.uris.length > 0)
       .map((it) => ({
         title: it.title.trim(),
@@ -149,16 +201,7 @@ class StoreDownloadManager {
     if (!/^https?:\/\//i.test(trimmed)) {
       throw new Error('Source URL must start with http:// or https://');
     }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    let raw;
-    try {
-      const res = await fetch(trimmed, { signal: controller.signal });
-      if (!res.ok) throw new Error(`Source responded with status ${res.status}`);
-      raw = await res.json();
-    } finally {
-      clearTimeout(timer);
-    }
+    const raw = await fetchJsonManifest(trimmed);
 
     const { name, entries } = this.normalizeManifest(raw, new URL(trimmed).hostname);
     const existingIdx = this.sources.findIndex((s) => s.url && s.url.toLowerCase() === trimmed.toLowerCase());
@@ -182,7 +225,7 @@ class StoreDownloadManager {
     if (!filePath || !fs.existsSync(filePath)) {
       throw new Error('JSON file not found');
     }
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const raw = JSON.parse(stripBom(fs.readFileSync(filePath, 'utf8')));
     const { name, entries } = this.normalizeManifest(raw, path.basename(filePath, '.json'));
     const record = {
       id: `src_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -205,7 +248,7 @@ class StoreDownloadManager {
       return await this.addSourceFromUrl(src.url);
     }
     if (src.filePath) {
-      const raw = JSON.parse(fs.readFileSync(src.filePath, 'utf8'));
+      const raw = JSON.parse(stripBom(fs.readFileSync(src.filePath, 'utf8')));
       const { name, entries } = this.normalizeManifest(raw, src.name);
       src.name = name;
       src.entries = entries;
@@ -376,7 +419,10 @@ class StoreDownloadManager {
 
     const client = parsed.protocol === 'https:' ? https : http;
     const headers = {
-      'User-Agent': 'WPS5-Launcher/1.1.7',
+      'User-Agent': BROWSER_USER_AGENT,
+      Accept: '*/*',
+      'Accept-Language': 'en-US,en;q=0.9',
+      Referer: `${parsed.origin}/`,
     };
     if (existingBytes > 0) {
       headers.Range = `bytes=${existingBytes}-`;
@@ -398,6 +444,18 @@ class StoreDownloadManager {
         record.status = 'error';
         record.speedBps = 0;
         record.error = `HTTP ${res.statusCode}`;
+        this.activeRequests.delete(record.id);
+        this.saveDownloads(true);
+        this.emit(true);
+        return;
+      }
+
+      const contentType = String(res.headers['content-type'] || '').toLowerCase();
+      if (existingBytes === 0 && contentType.includes('text/html')) {
+        res.resume();
+        record.status = 'error';
+        record.speedBps = 0;
+        record.error = 'Web page link — use Open Link to download in browser';
         this.activeRequests.delete(record.id);
         this.saveDownloads(true);
         this.emit(true);

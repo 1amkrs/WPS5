@@ -55,7 +55,7 @@ const ThemeContext = createContext<ThemeContextValue>({
   visualTheme: null,
   visualThemeId: DEFAULT_VISUAL_THEME_ID,
   visualThemeOnlyHome: false,
-  foregroundOverWidgets: true,
+  foregroundOverWidgets: false,
   audioPackId: null,
   audioPackName: null,
   musicPackId: null,
@@ -87,6 +87,7 @@ interface ThemeIds {
   visualThemeId: string;
   visualThemeOnlyHome: boolean;
   foregroundOverWidgets: boolean;
+  foregroundOverWidgetsExplicit?: boolean;
   audioPackId: string | null;
   musicPackId: string | null;
 }
@@ -116,7 +117,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const soundPackId = themeSettings.soundPackId ?? DEFAULT_SOUND_PACK_ID;
   const visualThemeId = themeSettings.visualThemeId ?? DEFAULT_VISUAL_THEME_ID;
   const visualThemeOnlyHome: boolean = themeSettings.visualThemeOnlyHome ?? false;
-  const foregroundOverWidgets: boolean = themeSettings.foregroundOverWidgets ?? true;
+  const foregroundOverWidgets: boolean = themeSettings.foregroundOverWidgetsExplicit
+    ? Boolean(themeSettings.foregroundOverWidgets)
+    : false;
   const audioPackId: string | null = themeSettings.audioPackId ?? null;
   const musicPackId: string | null = themeSettings.musicPackId ?? null;
 
@@ -134,7 +137,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
           soundPackId: parsed.soundPackId ?? DEFAULT_SOUND_PACK_ID,
           visualThemeId: parsed.visualThemeId ?? DEFAULT_VISUAL_THEME_ID,
           visualThemeOnlyHome: parsed.visualThemeOnlyHome ?? false,
-          foregroundOverWidgets: parsed.foregroundOverWidgets ?? true,
+          foregroundOverWidgets: parsed.foregroundOverWidgetsExplicit ? Boolean(parsed.foregroundOverWidgets) : false,
           audioPackId: parsed.audioPackId ?? null,
           musicPackId: parsed.musicPackId ?? null,
         });
@@ -150,7 +153,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         soundPackId: DEFAULT_SOUND_PACK_ID,
         visualThemeId: DEFAULT_VISUAL_THEME_ID,
         visualThemeOnlyHome: false,
-        foregroundOverWidgets: true,
+        foregroundOverWidgets: false,
         audioPackId: null,
         musicPackId: null,
       })
@@ -187,6 +190,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
             visualThemeId: effective.visualThemeId,
             visualThemeOnlyHome: effective.visualThemeOnlyHome,
             foregroundOverWidgets: effective.foregroundOverWidgets,
+            ...(themeSettings.foregroundOverWidgetsExplicit ? { foregroundOverWidgetsExplicit: true } : {}),
             audioPackId: effective.audioPackId,
             musicPackId: effective.musicPackId,
             ...partial,
@@ -224,7 +228,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       if (id === DEFAULT_VISUAL_THEME_ID || VISUAL_THEMES.some((t) => t.id === id)) persist({ visualThemeId: id });
     },
     setVisualThemeOnlyHome: (value: boolean) => persist({ visualThemeOnlyHome: value }),
-    setForegroundOverWidgets: (value: boolean) => persist({ foregroundOverWidgets: value }),
+    setForegroundOverWidgets: (value: boolean) => persist({ foregroundOverWidgets: value, foregroundOverWidgetsExplicit: true }),
     setAudioPack: (id: string | null) => persist({ audioPackId: id }),
     setMusicPack: (id: string | null) => persist({ musicPackId: id }),
   }), [accent, visualTheme, effective, audioResolved.name, musicResolved.name, persist]);

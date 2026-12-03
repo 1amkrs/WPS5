@@ -35,6 +35,7 @@ interface StoreGameDetailModalProps {
   language: string;
   onClose: () => void;
   onOpenStoreSettings?: () => void;
+  onOpenDownloads?: () => void;
   onWishlistChanged?: () => void;
 }
 
@@ -44,6 +45,7 @@ export default function StoreGameDetailModal({
   language,
   onClose,
   onOpenStoreSettings,
+  onOpenDownloads,
   onWishlistChanged,
 }: StoreGameDetailModalProps) {
   const { width: winW, height: winH } = useWindowDimensions();
@@ -153,8 +155,12 @@ export default function StoreGameDetailModal({
       });
       if (res?.success) {
         soundService.playActivation?.();
-        toastService.show(`Downloading from ${match.sourceName}`);
+        toastService.show(`Download started from ${match.sourceName}`);
         setShowDownloadPicker(false);
+        if (onOpenDownloads) {
+          onClose();
+          onOpenDownloads();
+        }
       } else {
         toastService.show(res?.error || 'Could not start download');
       }
@@ -162,7 +168,16 @@ export default function StoreGameDetailModal({
     }
 
     soundService.playActivation?.();
-    Linking.openURL(uri);
+    try {
+      if (Platform.OS === 'web' && (window as any).electronAPI?.openExternalUrl) {
+        await (window as any).electronAPI.openExternalUrl(uri);
+        toastService.show('Opened link in external app');
+        return;
+      }
+    } catch {
+      // fallback below
+    }
+    Linking.openURL(uri).catch(() => {});
   };
 
   const totalUriCount = sourceMatches.reduce((acc, m) => acc + (m.uris?.length || 0), 0);

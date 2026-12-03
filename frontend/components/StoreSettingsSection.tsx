@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   ScrollView,
   Text,
   TextInput,
@@ -41,6 +42,10 @@ export default function StoreSettingsSection({ s, styles }: StoreSettingsSection
   const handleAddUrl = async () => {
     const trimmed = urlInput.trim();
     if (!trimmed || busy) return;
+    if (Platform.OS === 'web' && !(window as any).electronAPI?.addStoreSourceUrl) {
+      setErrorMsg('Adding download sources requires running the WPS5 desktop app.');
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     const res = await addStoreSourceUrl(trimmed);
@@ -57,6 +62,10 @@ export default function StoreSettingsSection({ s, styles }: StoreSettingsSection
 
   const handlePickFile = async () => {
     if (busy) return;
+    if (Platform.OS === 'web' && !(window as any).electronAPI?.pickStoreSourceFile) {
+      setErrorMsg('Local JSON file import requires running the WPS5 desktop app.');
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     const res = await pickAndAddStoreSourceFile();

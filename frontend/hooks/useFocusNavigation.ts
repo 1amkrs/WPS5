@@ -62,6 +62,7 @@ export interface UseFocusNavigationOptions {
   isSearchVisible: boolean;
   isMediaGalleryVisible: boolean;
   isTrophiesVisible: boolean;
+  isDownloadsViewVisible?: boolean;
   isDetailVisible: boolean;
   isLibraryDetailVisible: boolean;
   isContextMenuOpen: boolean;
@@ -90,6 +91,7 @@ export interface UseFocusNavigationOptions {
   isStoreModalOpen?: boolean;
   onOpenStoreItem?: (item: StoreOffer) => void;
   onOpenStoreSources?: () => void;
+  setDownloadsViewVisible?: (v: boolean) => void;
 
   // Datos de useLibrary
   currentData: ConsoleItem[];
@@ -374,6 +376,7 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
       if (o.isLaunching) return;
       if (o.isMediaGalleryVisible) return;
       if (o.isTrophiesVisible) return;
+      if (o.isDownloadsViewVisible) return;
       if (o.isDetailVisible || o.isLibraryDetailVisible) return;
       if (o.isStoreModalOpen) return;
       if (o.deleteConfirmItem) return;
@@ -792,7 +795,7 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
             setLibraryGridFocusIndex(prev => Math.min(prev + 1, vlg.length - 1));
           }
         } else if (fa === 'header_avatar') {
-          if (fi < 2) setFocusIndex(prev => prev + 1);
+          if (fi < 3) setFocusIndex(prev => prev + 1);
         } else if (fa === 'main_carousel') {
           const nextIdx = Math.min(ai + 1, o.currentData.length - 1);
           setActiveIndex(nextIdx);
@@ -1125,6 +1128,8 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
             o.setUserModalVisible(false);
             o.setSettingsVisible(true);
           } else if (fi === 2) {
+            o.setDownloadsViewVisible?.(true);
+          } else if (fi === 3) {
             o.setIsProfileMenuOpen(true);
             o.setProfileMenuFocusIndex(0);
           }

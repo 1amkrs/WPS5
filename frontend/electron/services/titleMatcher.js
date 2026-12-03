@@ -6,11 +6,13 @@
  */
 
 const REGION_OR_ROM_TAG_RE =
-  /\((?:usa|eur|europe|jpn|japan|world|uk|pal|ntsc|ntsc-u|ntsc-j|rev\s*[a-z0-9.]+|v\d[\d.]*|beta|proto|demo|sample|unl|pirate|disc\s*\d+|disk\s*\d+|side\s*[ab]|track\s*\d+|en(?:,[a-z]{2})*|multi\d*|64-?bit|32-?bit|x64|x86)\)/gi;
+  /\((?:usa|eur|europe|jpn|japan|world|uk|pal|ntsc|ntsc-u|ntsc-j|rev\s*[a-z0-9.]+|v\.?\d[\d.\s+a-z-]*|build\s*\d+[^)]*|beta|proto|demo|sample|unl|pirate|disc\s*\d+|disk\s*\d+|side\s*[ab]|track\s*\d+|en(?:,[a-z]{2})*|multi\d*|64-?bit|32-?bit|x64|x86)\)/gi;
 const SQUARE_BRACKET_TAG_RE = /\[[^\]]*\]/g;
 const SCENE_GROUP_SUFFIX_RE =
   /(?:\s*-\s*|\s+)(?:codex|rune|flt|empress|skidrow|plaza|tinyiso|cpy|reloaded|prophet|razor1911|gog|elamigos|fitgirl(?:\s+repack)?|dodi(?:\s+repack)?)$/i;
-const VERSION_SUFFIX_RE = /\s+(?:v|ver\.?|build)\s*\d+(?:\.\d+)*(?:[a-z])?$/i;
+const RELEASE_NOISE_RE =
+  /(?:\s+free\s+downl(?:oad|od)|(?:\s*\+\s*(?:co-?op|multiplayer|online|\d+\s*dlcs?))+|\s+repack|\s+версия\s+модификации\s*:\s*[\d.\-a-z]+|\s+modification\s+version\s*:\s*[\d.\-a-z]+)/gi;
+const VERSION_SUFFIX_RE = /(?:\s+(?:v|ver\.?|build)\s*\d+(?:\.\d+)*(?:[a-z])?|\s+\d+(?:\.\d+){1,3}(?:-[a-z0-9]+)?)$/i;
 const EDITION_SUFFIX_RE =
   /(?:\s*[:\-–—]\s*|\s+)(?:game of the year edition|goty edition|goty|definitive edition|complete edition|ultimate edition|deluxe edition|digital deluxe edition|standard edition|gold edition|legendary edition|anniversary edition|enhanced edition|director'?s cut|remastered|hd remaster|hd collection|special edition|collector'?s edition)$/i;
 
@@ -91,6 +93,7 @@ function cleanGameTitle(rawTitle) {
   }
 
   s = s
+    .replace(RELEASE_NOISE_RE, ' ')
     .replace(SCENE_GROUP_SUFFIX_RE, '')
     .replace(VERSION_SUFFIX_RE, '')
     .replace(/\(\s*\)/g, ' ')
