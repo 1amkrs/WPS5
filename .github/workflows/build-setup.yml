@@ -37,6 +37,18 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: Stamp git build metadata
+        shell: pwsh
+        working-directory: frontend
+        run: |
+          $meta = @{
+            commitSha = "${{ github.sha }}"
+            repo = "${{ github.repository }}"
+            branch = "${{ github.ref_name }}"
+            builtAt = (Get-Date -Format "o")
+          } | ConvertTo-Json
+          Set-Content -Path "electron/build-info.json" -Value $meta -Encoding UTF8
+
       - name: Build backend, Expo web bundle, and NSIS Setup EXE
         working-directory: frontend
         env:

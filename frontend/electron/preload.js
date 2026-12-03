@@ -194,6 +194,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   prepareStoreDownload: (id) => ipcRenderer.invoke('prepare-store-download', id),
   openStoreDownloadFolder: (id) => ipcRenderer.invoke('open-store-download-folder', id),
   selectStoreDownloadDir: () => ipcRenderer.invoke('select-store-download-dir'),
+  checkGitUpdates: () => ipcRenderer.invoke('check-git-updates'),
   onStoreDownloadUpdated: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('store-download-updated', listener);

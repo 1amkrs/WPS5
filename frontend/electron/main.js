@@ -37,6 +37,7 @@ const GameSessionManager = require('./services/GameSessionManager');
 const gameSessionManager = new GameSessionManager();
 const achievementNotifierService = require('./services/achievementNotifierService.js');
 const StoreDownloadManager = require('./services/downloadManager');
+const { checkGitUpdates } = require('./services/gitUpdateChecker');
 const {
   buildSearchQueries,
   pickBestMatch,
@@ -5938,6 +5939,20 @@ app.whenReady().then(async () => {
     }
     const nextDir = storeDownloadManager.setDownloadDir(res.filePaths[0]);
     return { success: true, downloadDir: nextDir };
+  });
+
+  ipcMain.handle('check-git-updates', async () => {
+    try {
+      const repoRoot = path.resolve(__dirname, '..', '..');
+      const buildInfoPath = path.join(__dirname, 'build-info.json');
+      return await checkGitUpdates({
+        currentVersion: app.getVersion(),
+        repoRoot,
+        buildInfoPath,
+      });
+    } catch (err) {
+      return { success: false, error: err?.message || 'Error checking for updates' };
+    }
   });
 
   // IPC: Obtener juegos instalados localmente de Epic Games

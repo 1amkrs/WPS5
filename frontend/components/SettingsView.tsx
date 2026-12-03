@@ -33,6 +33,13 @@ import {
   searchSteamDeckRepo,
 } from '../services/steamDeckRepoService';
 import { toastService } from '../services/toastService';
+import {
+  CURRENT_APP_VERSION,
+  checkForGitUpdates,
+  formatUpdateDetails,
+  openUpdateDestination,
+  type GitUpdateCheckResult,
+} from '../services/updateService';
 import BackgroundVideo from './BackgroundVideo';
 import { EmulationView } from './EmulationView';
 
@@ -44,20 +51,6 @@ import ThemeSettingsView from './ThemeSettingsView';
 import UserProfileView, { resolveImageSource } from './UserProfileView';
 import { UserProfile } from './UserSelectScreen';
 import VirtualKeyboard from './VirtualKeyboard';
-
-function compareVersions(a: string, b: string): number {
-  const aParts = a.split('.').map(Number);
-  const bParts = b.split('.').map(Number);
-  const length = Math.max(aParts.length, bParts.length);
-
-  for (let i = 0; i < length; i++) {
-    const aNum = aParts[i] || 0;
-    const bNum = bParts[i] || 0;
-    if (aNum > bNum) return 1;
-    if (aNum < bNum) return -1;
-  }
-  return 0;
-}
 
 export type SettingsScreenType =
   | 'main'
@@ -270,10 +263,15 @@ export default function SettingsView({
   const [gpuInfo, setGpuInfo] = useState<any>(null);
   const [gpuLoading, setGpuLoading] = useState(false);
 
-  // Info de displays / frecuencia de refresco (alto refresco)
+  // Display info (refresh rate / high refresh mode)
   const [displayInfo, setDisplayInfo] = useState<any>(null);
   const [displayLoading, setDisplayLoading] = useState(false);
   const displayInfoRequestedRef = useRef(false);
+
+  // Git repository update check state
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateStatusInfo, setUpdateStatusInfo] = useState<GitUpdateCheckResult | null>(null);
+  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
 
   // Splash Videos (SteamDeckRepo) state
   const [splashQuery, setSplashQuery] = useState('');
@@ -958,8 +956,46 @@ export default function SettingsView({
     }
   };
 
+  const handleCheckForUpdates = async () => {
+    if (checkingUpdates) return;
+    setCheckingUpdates(true);
+    setUpdateCheckError(null);
+    try {
+      const result = await checkForGitUpdates();
+      setUpdateStatusInfo(result);
+      if (result.updateAvailable) {
+        toastService.show(`${t('settings.updateAvailable')}\n${formatUpdateDetails(result)}`, {
+          icon: require('@/assets/images/applogo_clean.png'),
+          source: 'system',
+        });
+        if (result.downloadUrl) {
+          setTimeout(() => {
+            openUpdateDestination(result.downloadUrl).catch((err) => {
+              console.error('Error opening update URL:', err);
+            });
+          }, 1500);
+        }
+      } else {
+        toastService.show(t('settings.youHaveTheLatestVersion'), {
+          icon: require('@/assets/images/applogo_clean.png'),
+          source: 'system',
+        });
+      }
+    } catch (error: any) {
+      console.error('Error checking for updates:', error);
+      setUpdateCheckError(error?.message || t('settings.updateCheckFailed'));
+      toastService.show(t('settings.updateCheckFailed'), {
+        icon: require('@/assets/images/applogo_clean.png'),
+        source: 'system',
+      });
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
   // ── System screen: right-column focus helpers ────────────────────────────
   const getSystemRightMaxIndex = () => {
+    if (systemLeftIndex === 0) return updateStatusInfo?.updateAvailable && updateStatusInfo.downloadUrl ? 1 : 0;
     if (systemLeftIndex === 1) return 1; // HDMI toggles
     if (systemLeftIndex === 2) return Math.max(0, LANGUAGE_OPTIONS.length - 1);
     if (systemLeftIndex === 4) return LAUNCHER_BEHAVIOR_OPTIONS.length - 1; // Comportamiento del launcher
@@ -968,6 +1004,14 @@ export default function SettingsView({
   };
 
   const activateSystemRightItem = () => {
+    if (systemLeftIndex === 0) {
+      if (subFocusIndex === 0) {
+        void handleCheckForUpdates();
+      } else if (subFocusIndex === 1 && updateStatusInfo?.updateAvailable && updateStatusInfo.downloadUrl) {
+        void openUpdateDestination(updateStatusInfo.downloadUrl);
+      }
+      return;
+    }
     if (systemLeftIndex === 1) {
       if (subFocusIndex === 0) setHdmiDeviceLink((prev) => !prev);
       else if (subFocusIndex === 1) setHdmiHdcp((prev) => !prev);
@@ -3122,7 +3166,16 @@ export default function SettingsView({
                 <Text style={styles.rightSectionTitle}>{t('settings.systemSoftware')}</Text>
                 <View style={styles.infoRow}>
                   <Text style={styles.infoRowLabel}>WPS5 Console OS</Text>
-                  <Text style={styles.infoRowValue}>Version 1.1.7 (Build 2026.11)</Text>
+                  <Text style={styles.infoRowValue}>
+                    Version {CURRENT_APP_VERSION}
+                    {updateStatusInfo?.currentCommit ? ` (${updateStatusInfo.currentCommit})` : ''}
+                  </Text>
+                </View>
+                <View style={styles.infoRow}>
+                  <Text style={styles.infoRowLabel}>Git Repository</Text>
+                  <Text style={styles.infoRowValue}>
+                    {updateStatusInfo?.repo || '1amkrs/WPS5'} ({updateStatusInfo?.branch || 'main'})
+                  </Text>
                 </View>
                 <View style={styles.infoRow}>
                   <Text style={styles.infoRowLabel}>Environment</Text>
@@ -3135,52 +3188,60 @@ export default function SettingsView({
                   </Text>
                 </View>
                 <View style={styles.infoRow}>
-                  <Text style={styles.infoRowLabel}>Check for updates</Text>
+                  <View style={{ flex: 1, paddingRight: s(16) }}>
+                    <Text style={styles.infoRowLabel}>Check for updates</Text>
+                    {updateStatusInfo && !checkingUpdates && (
+                      <Text style={{ color: updateStatusInfo.updateAvailable ? '#6ee7b7' : 'rgba(255,255,255,0.55)', fontSize: s(12), marginTop: s(4) }}>
+                        {updateStatusInfo.updateAvailable
+                          ? `${t('settings.updateAvailable')}: ${formatUpdateDetails(updateStatusInfo)}`
+                          : `${t('settings.youHaveTheLatestVersion')} (${formatUpdateDetails(updateStatusInfo)})`}
+                      </Text>
+                    )}
+                    {updateCheckError && !checkingUpdates && (
+                      <Text style={{ color: '#fca5a5', fontSize: s(12), marginTop: s(4) }}>
+                        {updateCheckError}
+                      </Text>
+                    )}
+                  </View>
                   <TouchableOpacity
-                    style={styles.psButtonLarge}
-                    onPress={async () => {
-                      try {
-                        const res = await fetch(
-                          'https://angelvc25.github.io/WPS5-API/WPS5-API-V.json'
-                        );
-                        if (!res.ok) throw new Error('Network response was not ok');
-                        const data = await res.json() as {
-                          name: string;
-                          tipe: string;
-                          version: string;
-                          link: string;
-                        }[];
-                        const latest = data[0];
-                        console.log(latest.version, latest.tipe, latest.link);
-                        console.log(data);
-                        const currentVersion = '1.1.7';
-                        const comparison = compareVersions(latest.version, currentVersion);
-                        if (comparison > 0) {
-                          toastService.show(`${t('settings.updateAvailable')}\n${latest.version}`, {
-                            icon: require('@/assets/images/applogo_clean.png'),
-                            source: 'steam',
-                          });
-                          setTimeout(() => {
-                            Linking.openURL(latest.link);
-                          }, 1500);
-                        } else {
-                          toastService.show(t('settings.youHaveTheLatestVersion'), {
-                            icon: require('@/assets/images/applogo_clean.png'),
-                            source: 'steam',
-                          });
-                        }
-                      } catch (error) {
-                        console.error('Error checking for updates:', error);
-                        toastService.show(t('settings.updateCheckFailed'), {
-                          icon: require('@/assets/images/applogo_clean.png'),
-                          source: 'steam',
-                        });
-                      }
-                    }}
+                    style={[
+                      styles.psButtonLarge,
+                      systemFocusArea === 'right' && subFocusIndex === 0 && styles.psButtonLargeFocused,
+                    ]}
+                    disabled={checkingUpdates}
+                    onPress={handleCheckForUpdates}
                   >
-                    <Text style={styles.psButtonLargeText}>Check</Text>
+                    <Text
+                      style={[
+                        styles.psButtonLargeText,
+                        systemFocusArea === 'right' && subFocusIndex === 0 && styles.psButtonLargeTextFocused,
+                      ]}
+                    >
+                      {checkingUpdates ? 'Checking...' : 'Check'}
+                    </Text>
                   </TouchableOpacity>
                 </View>
+                {updateStatusInfo?.updateAvailable && updateStatusInfo.downloadUrl && (
+                  <View style={styles.infoRow}>
+                    <Text style={styles.infoRowLabel}>Download latest build from GitHub</Text>
+                    <TouchableOpacity
+                      style={[
+                        styles.psButtonLarge,
+                        systemFocusArea === 'right' && subFocusIndex === 1 && styles.psButtonLargeFocused,
+                      ]}
+                      onPress={() => openUpdateDestination(updateStatusInfo.downloadUrl)}
+                    >
+                      <Text
+                        style={[
+                          styles.psButtonLargeText,
+                          systemFocusArea === 'right' && subFocusIndex === 1 && styles.psButtonLargeTextFocused,
+                        ]}
+                      >
+                        Open Release
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
               </ScrollView>
             )}
 
