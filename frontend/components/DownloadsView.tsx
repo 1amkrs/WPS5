@@ -219,9 +219,9 @@ export default function DownloadsView({
       if (res?.success) {
         soundService.playActivation?.();
         if (res.extracted && res.detectedExe) {
-          toastService.show('Archive extracted and executable detected');
+          toastService.show(res.isInstaller ? 'Archive extracted and installer detected' : 'Archive extracted and executable detected');
         } else if (res.detectedExe) {
-          toastService.show('Executable detected');
+          toastService.show(res.isInstaller ? 'Setup installer detected' : 'Executable detected');
         } else {
           toastService.show('No standalone .exe found yet — open folder to inspect');
         }
@@ -555,9 +555,13 @@ export default function DownloadsView({
               <Text style={[styles.metaText, { fontSize: s(13) }]} numberOfLines={1}>
                 {isCompleted
                   ? `${formatBytes(dl.totalBytes || dl.bytesDownloaded)} · ${dl.launchPath ? `Executable: ${displaySavedName}` : `Saved: ${displaySavedName}`}`
-                  : `${(dl.percent || 0).toFixed(1)}% · ${formatBytes(dl.bytesDownloaded)}${
-                      dl.totalBytes > 0 ? ` / ${formatBytes(dl.totalBytes)}` : dl.fileSizeLabel ? ` (${dl.fileSizeLabel})` : ''
-                    }${dl.speedBps > 0 ? ` · ${formatSpeedBps(dl.speedBps)}` : ''}${eta !== '--' ? ` · ${eta} left` : ''}`}
+                  : dl.phase === 'resolving'
+                    ? `Resolving mirror link...${dl.fileSizeLabel ? ` (${dl.fileSizeLabel})` : ''}`
+                    : dl.phase === 'metadata' && (!dl.totalBytes || dl.totalBytes <= 0)
+                      ? `Connecting to peers & fetching metadata...${dl.peers ? ` · ${dl.peers} peers` : ''}${dl.fileSizeLabel ? ` (${dl.fileSizeLabel})` : ''}`
+                      : `${(dl.percent || 0).toFixed(1)}% · ${formatBytes(dl.bytesDownloaded)}${
+                          dl.totalBytes > 0 ? ` / ${formatBytes(dl.totalBytes)}` : dl.fileSizeLabel ? ` (${dl.fileSizeLabel})` : ''
+                        }${dl.speedBps > 0 ? ` · ${formatSpeedBps(dl.speedBps)}` : ''}${dl.peers ? ` · ${dl.peers} peers` : ''}${eta !== '--' ? ` · ${eta} left` : ''}`}
               </Text>
             )}
           </View>

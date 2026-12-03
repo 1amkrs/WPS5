@@ -142,12 +142,13 @@ export default function StoreGameDetailModal({
     toastService.show('Opening Steam installer...');
   };
 
-  const handleStartSourceUri = async (match: MatchedSourceOption, uri: string) => {
+  const handleStartSourceUri = async (match: MatchedSourceOption, uri: string, candidateUris?: string[]) => {
     if (!item) return;
-    if (/^https?:\/\//i.test(uri)) {
+    if (/^(?:https?|magnet):/i.test(uri)) {
       const res = await startDownload({
         title: details?.title || item.title,
         url: uri,
+        uris: candidateUris && candidateUris.length > 0 ? candidateUris : [uri],
         image: details?.headerImage || item.image,
         backgroundImage: bgUri,
         logo: logoUri,
@@ -188,7 +189,13 @@ export default function StoreGameDetailModal({
 
   const handleQuickDownload = () => {
     if (primaryMatch && primaryUri) {
-      handleStartSourceUri(primaryMatch, primaryUri);
+      const allUris: string[] = [];
+      for (const m of sourceMatches) {
+        for (const u of m.uris || []) {
+          if (u && !allUris.includes(u)) allUris.push(u);
+        }
+      }
+      handleStartSourceUri(primaryMatch, primaryUri, allUris);
     } else if (onOpenStoreSettings) {
       onClose();
       onOpenStoreSettings();
@@ -490,6 +497,7 @@ export default function StoreGameDetailModal({
                   <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
                     {m.uris.slice(0, 3).map((uri, uIdx) => {
                       const isHttp = /^https?:\/\//i.test(uri);
+                      const isMagnet = /^magnet:/i.test(uri);
                       const flatIdx = flatMirrors.findIndex((fm) => fm.match === m && fm.uri === uri);
                       const isMirrorFocused = focusZone === 'mirrors' && flatIdx === mirrorFocusIdx;
                       return (
@@ -504,7 +512,7 @@ export default function StoreGameDetailModal({
                             color="#0A0E1A"
                           />
                           <Text style={styles.uriBtnText}>
-                            {isHttp ? 'Download' : 'Open Link'}
+                            {isHttp || isMagnet ? 'Download' : 'Open Link'}
                           </Text>
                         </TouchableOpacity>
                       );

@@ -12,6 +12,7 @@ export interface StoreDownloadItem {
   id: string;
   title: string;
   url: string;
+  candidateUris?: string[];
   image?: string | null;
   backgroundImage?: string | null;
   logo?: string | null;
@@ -25,6 +26,10 @@ export interface StoreDownloadItem {
   totalBytes: number;
   percent: number;
   speedBps: number;
+  peers?: number;
+  seeders?: number;
+  phase?: string;
+  engine?: string;
   status: StoreDownloadStatus;
   error?: string | null;
   launchPath?: string | null;
@@ -65,7 +70,8 @@ export function useStoreDownloads() {
 
   const startDownload = useCallback(async (opts: {
     title: string;
-    url: string;
+    url?: string;
+    uris?: string[];
     image?: string | null;
     backgroundImage?: string | null;
     logo?: string | null;
