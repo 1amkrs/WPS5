@@ -452,16 +452,13 @@ export default function DownloadsView({
             </View>
             {item.paused ? (
               <View style={[styles.statusBadge, styles.statusPaused]}>
-                <Text style={[styles.statusBadgeText, { fontSize: s(11) }]}>PAUSED</Text>
+                <Ionicons name="pause" size={s(10)} color="rgba(255,255,255,0.72)" />
+                <Text style={[styles.statusBadgeText, styles.statusPausedText, { fontSize: s(11) }]}>Paused</Text>
               </View>
-            ) : (
-              <View style={[styles.statusBadge, styles.statusActive]}>
-                <Text style={[styles.statusBadgeText, { fontSize: s(11) }]}>DOWNLOADING</Text>
-              </View>
-            )}
+            ) : null}
           </View>
 
-          <View style={[styles.progressTrack, { height: s(6) }]}>
+          <View style={[styles.progressTrack, { height: Math.max(2, s(2)) }]}>
             <View style={[styles.progressFill, { width: `${Math.min(100, Math.max(0, item.percent || 0))}%` }]} />
           </View>
 
@@ -488,23 +485,21 @@ export default function DownloadsView({
     const rowActions = getStoreRowActions(dl);
     const colFocused = (actionName: string) => isRowFocused && rowActions[listColIdx] === actionName;
 
-    const statusLabel = isDownloading
-      ? 'DOWNLOADING'
-      : isPaused
-        ? 'PAUSED'
-        : isCompleted
-          ? 'COMPLETED'
-          : isError
-            ? 'FAILED'
-            : 'CANCELLED';
-
-    const statusStyle = isDownloading
-      ? styles.statusActive
+    const statusLabel = isPaused
+      ? 'Paused'
       : isCompleted
-        ? styles.statusDone
-        : isPaused
-          ? styles.statusPaused
-          : styles.statusError;
+        ? 'Completed'
+        : isError
+          ? 'Failed'
+          : dl.status === 'cancelled'
+            ? 'Cancelled'
+            : null;
+
+    const statusStyle = isCompleted
+      ? styles.statusDone
+      : isPaused
+        ? styles.statusPaused
+        : styles.statusError;
 
     const displaySavedName = dl.launchPath
       ? dl.launchPath.split(/[\\/]/).pop()
@@ -529,18 +524,41 @@ export default function DownloadsView({
             <View style={styles.badge}>
               <Text style={[styles.badgeText, { fontSize: s(11) }]}>{dl.sourceName || 'STORE'}</Text>
             </View>
-            <View style={[styles.statusBadge, statusStyle]}>
-              <Text style={[styles.statusBadgeText, { fontSize: s(11) }]}>{statusLabel}</Text>
-            </View>
+            {statusLabel ? (
+              <View style={[styles.statusBadge, statusStyle]}>
+                <Ionicons
+                  name={
+                    isCompleted
+                      ? 'checkmark'
+                      : isPaused
+                        ? 'pause'
+                        : isError
+                          ? 'alert-circle-outline'
+                          : 'close'
+                  }
+                  size={s(11)}
+                  color={isCompleted ? '#FFFFFF' : isPaused ? 'rgba(255,255,255,0.72)' : '#FF8FA3'}
+                />
+                <Text
+                  style={[
+                    styles.statusBadgeText,
+                    isPaused && styles.statusPausedText,
+                    (isError || dl.status === 'cancelled') && styles.statusErrorText,
+                    { fontSize: s(11) },
+                  ]}
+                >
+                  {statusLabel}
+                </Text>
+              </View>
+            ) : null}
           </View>
 
-          <View style={[styles.progressTrack, { height: s(6) }]}>
+          <View style={[styles.progressTrack, { height: Math.max(2, s(2)) }]}>
             <View
               style={[
                 styles.progressFill,
-                isCompleted && { backgroundColor: '#4CD964' },
-                isError && { backgroundColor: '#FF5A79' },
-                isPaused && { backgroundColor: '#FFB347' },
+                isPaused && { opacity: 0.55 },
+                isError && { opacity: 0.35 },
                 { width: `${Math.min(100, Math.max(isCompleted ? 100 : 0, dl.percent || 0))}%` },
               ]}
             />
@@ -643,7 +661,7 @@ export default function DownloadsView({
                 {addingId === dl.id ? (
                   <ActivityIndicator size="small" color="#FFF" />
                 ) : (
-                  <Ionicons name="add-circle-outline" size={s(16)} color="#4CD964" />
+                  <Ionicons name="add-circle-outline" size={s(16)} color="#FFFFFF" />
                 )}
                 <Text style={[styles.btnSecondaryText, { fontSize: s(13) }]}>Add to Library</Text>
               </TouchableOpacity>
@@ -847,7 +865,8 @@ export default function DownloadsView({
                           <Text style={[styles.badgeText, { fontSize: s(11) }]}>STEAM</Text>
                         </View>
                         <View style={[styles.statusBadge, styles.statusDone]}>
-                          <Text style={[styles.statusBadgeText, { fontSize: s(11) }]}>COMPLETED</Text>
+                          <Ionicons name="checkmark" size={s(11)} color="#FFFFFF" />
+                          <Text style={[styles.statusBadgeText, { fontSize: s(11) }]}>Completed</Text>
                         </View>
                       </View>
                       <Text style={[styles.metaText, { fontSize: s(13) }]}>Installed via Steam</Text>
@@ -916,14 +935,14 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   activeCountPill: {
-    backgroundColor: 'rgba(0, 112, 209, 0.25)',
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
     borderWidth: 1,
-    borderColor: 'rgba(79, 195, 247, 0.45)',
+    borderColor: 'rgba(255, 255, 255, 0.2)',
     paddingHorizontal: 10,
     paddingVertical: 3,
   },
   activeCountText: {
-    color: '#7CE0FF',
+    color: '#FFFFFF',
     fontFamily: 'SSTMedium',
   },
   tabsRow: {
@@ -998,38 +1017,47 @@ const styles = StyleSheet.create({
     fontFamily: 'SSTMedium',
   },
   statusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderWidth: 1,
   },
   statusActive: {
-    backgroundColor: 'rgba(0, 112, 209, 0.2)',
-    borderColor: 'rgba(79, 195, 247, 0.45)',
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: 'rgba(255, 255, 255, 0.16)',
   },
   statusPaused: {
-    backgroundColor: 'rgba(255, 179, 71, 0.16)',
-    borderColor: 'rgba(255, 179, 71, 0.4)',
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderColor: 'rgba(255, 255, 255, 0.16)',
   },
   statusDone: {
-    backgroundColor: 'rgba(76, 217, 100, 0.16)',
-    borderColor: 'rgba(76, 217, 100, 0.4)',
+    backgroundColor: 'rgba(255, 255, 255, 0.13)',
+    borderColor: 'rgba(255, 255, 255, 0.34)',
   },
   statusError: {
-    backgroundColor: 'rgba(255, 90, 121, 0.16)',
-    borderColor: 'rgba(255, 90, 121, 0.4)',
+    backgroundColor: 'rgba(255, 90, 121, 0.12)',
+    borderColor: 'rgba(255, 90, 121, 0.32)',
   },
   statusBadgeText: {
-    color: '#FFF',
+    color: '#FFFFFF',
     fontFamily: 'SSTMedium',
+  },
+  statusPausedText: {
+    color: 'rgba(255, 255, 255, 0.72)',
+  },
+  statusErrorText: {
+    color: '#FF8FA3',
   },
   progressTrack: {
     width: '100%',
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(255,255,255,0.14)',
     overflow: 'hidden',
   },
   progressFill: {
     height: '100%',
-    backgroundColor: '#0070D1',
+    backgroundColor: '#FFFFFF',
   },
   metaFooter: {
     flexDirection: 'row',
