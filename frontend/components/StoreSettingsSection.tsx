@@ -95,6 +95,13 @@ export default function StoreSettingsSection({ s, styles }: StoreSettingsSection
     soundService.playBack?.();
   };
 
+  const controlHeight = s(44);
+  const controlBoxStyle = {
+    height: controlHeight,
+    paddingVertical: 0,
+    justifyContent: 'center' as const,
+  };
+
   return (
     <ScrollView
       showsVerticalScrollIndicator={false}
@@ -112,12 +119,12 @@ export default function StoreSettingsSection({ s, styles }: StoreSettingsSection
         <Text style={styles.pathDesc}>
           Current path: {downloadDir || 'Downloads / WPS5 Downloads'}
         </Text>
-        <View style={{ flexDirection: 'row', gap: 12, marginTop: 8 }}>
+        <View style={{ flexDirection: 'row', gap: s(10), marginTop: 8 }}>
           <TouchableOpacity
-            style={styles.actionBtnSecondary}
+            style={[styles.actionBtnSecondary, controlBoxStyle]}
             onPress={() => selectDownloadDir()}
           >
-            <Ionicons name="folder-open-outline" size={s(20)} color="#FFF" />
+            <Ionicons name="folder-open-outline" size={s(18)} color="#FFF" />
             <Text style={styles.actionBtnSecondaryText}>Select Folder</Text>
           </TouchableOpacity>
         </View>
@@ -126,22 +133,33 @@ export default function StoreSettingsSection({ s, styles }: StoreSettingsSection
       {/* Add JSON Source */}
       <View style={styles.cardSection}>
         <Text style={styles.sectionLabel}>Add JSON Download Source</Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: s(10), marginTop: 6 }}>
           <TextInput
             value={urlInput}
             onChangeText={setUrlInput}
             placeholder="https://example.com/manifest.json"
             placeholderTextColor="rgba(255,255,255,0.35)"
-            style={[styles.raInput, { flex: 1, marginBottom: 0 }]}
+            style={[
+              styles.actionBtnSecondary,
+              controlBoxStyle,
+              {
+                flex: 1,
+                alignSelf: 'auto',
+                paddingHorizontal: s(16),
+                color: '#FFF',
+                fontSize: s(15),
+                fontFamily: 'SSTLight',
+              },
+            ]}
             onSubmitEditing={handleAddUrl}
             autoCapitalize="none"
             autoCorrect={false}
           />
           <TouchableOpacity
             style={[
-              styles.platformBtn,
-              styles.platformBtnActive,
-              { height: s(44), justifyContent: 'center', paddingHorizontal: s(18), opacity: (!urlInput.trim() || busy) ? 0.5 : 1 },
+              styles.actionBtnSecondary,
+              controlBoxStyle,
+              { opacity: (!urlInput.trim() || busy) ? 0.5 : 1 },
             ]}
             onPress={handleAddUrl}
             disabled={!urlInput.trim() || busy}
@@ -149,11 +167,14 @@ export default function StoreSettingsSection({ s, styles }: StoreSettingsSection
             {busy ? (
               <ActivityIndicator size="small" color="#FFF" />
             ) : (
-              <Text style={[styles.platformBtnText, styles.platformBtnTextActive]}>Add URL</Text>
+              <>
+                <Ionicons name="add-outline" size={s(18)} color="#FFF" />
+                <Text style={styles.actionBtnSecondaryText}>Add URL</Text>
+              </>
             )}
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.actionBtnSecondary, { height: s(44), paddingVertical: 0 }]}
+            style={[styles.actionBtnSecondary, controlBoxStyle]}
             onPress={handlePickFile}
             disabled={busy}
           >
@@ -184,7 +205,7 @@ export default function StoreSettingsSection({ s, styles }: StoreSettingsSection
                 key={src.id}
                 style={[
                   styles.toggleRowSection,
-                  { paddingVertical: s(12), paddingHorizontal: s(14), backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: 6 },
+                  { paddingVertical: s(12), paddingHorizontal: s(14), backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: 0 },
                 ]}
               >
                 <View style={{ flex: 1, paddingRight: 16 }}>
@@ -203,7 +224,7 @@ export default function StoreSettingsSection({ s, styles }: StoreSettingsSection
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.platformBtn, { paddingHorizontal: s(10), paddingVertical: s(8) }]}
+                    style={[styles.actionBtnSecondary, controlBoxStyle, { paddingHorizontal: s(12) }]}
                     onPress={() => handleSync(src.id)}
                     disabled={syncingId === src.id}
                   >
@@ -215,7 +236,7 @@ export default function StoreSettingsSection({ s, styles }: StoreSettingsSection
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.platformBtn, { borderColor: '#772233', backgroundColor: '#3D1E24', paddingHorizontal: s(10), paddingVertical: s(8) }]}
+                    style={[styles.actionBtnSecondary, controlBoxStyle, { borderColor: '#772233', backgroundColor: '#3D1E24', paddingHorizontal: s(12) }]}
                     onPress={() => handleRemove(src.id)}
                   >
                     <Ionicons name="trash-outline" size={s(16)} color="#FF5566" />
