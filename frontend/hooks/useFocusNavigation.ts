@@ -111,6 +111,12 @@ export interface UseFocusNavigationOptions {
 
   // Ref de LibraryGrid (API imperativa)
   libraryGridRef: React.RefObject<LibraryGridHandle | null>;
+  storePanelRef?: React.RefObject<{
+    cycleTab: (dir: -1 | 1) => void;
+    selectTabIndex: (idx: number) => void;
+    focusSearch: () => void;
+    openDownloads: () => void;
+  } | null>;
 
   // Systemn nav
   systemNavLevel: number;
@@ -372,6 +378,15 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
       if (!( e as any).fromGamepad) o.setInputMode('keyboard');
       if (o.isWelcomeSettingsVisible) return;
       if (o.isSettingsVisible) return;
+      const target = e.target as HTMLElement | null;
+      const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
+      if (isInput) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          target?.blur();
+        }
+        return;
+      }
       if (['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'Enter', ' '].includes(e.key)) e.preventDefault();
       if (o.isLaunching) return;
       if (o.isMediaGalleryVisible) return;
@@ -809,7 +824,9 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
           }
         } else if (fa === 'game_panel') {
           if (activeItem?.id === '5') {
-            if (gpfi < 10) {
+            if (gpfi >= 20) {
+              setGamePanelFocusIndex(Math.min(gpfi + 1, 26));
+            } else if (gpfi < 10) {
               // Deals / featured row (0..9)
               const maxIdx = Math.max(0, Math.min(o.storeDeals.length, 10) - 1);
               const nextIdx = Math.min(gpfi + 1, maxIdx);
@@ -887,7 +904,9 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
           }
         } else if (fa === 'game_panel') {
           if (activeItem?.id === '5') {
-            if (gpfi < 10) {
+            if (gpfi >= 20) {
+              setGamePanelFocusIndex(prev => Math.max(prev - 1, 20));
+            } else if (gpfi < 10) {
               setGamePanelFocusIndex(prev => Math.max(prev - 1, 0));
             } else if (gpfi >= 10 && gpfi < 20) {
               setGamePanelFocusIndex(prev => Math.max(prev - 1, 10));
@@ -960,11 +979,18 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
             setFocusIndex(firstVisible);
           } else if (canPlay) {
             setFocusArea('game_panel');
-            setGamePanelFocusIndex(0);
+            if (activeItem?.id === '5') {
+              setGamePanelFocusIndex(o.storeDeals.length > 0 ? 0 : o.storeUpcoming.length > 0 ? 10 : 20);
+            } else {
+              setGamePanelFocusIndex(0);
+            }
           }
         } else if (fa === 'game_panel') {
           if (activeItem?.id === '5') {
-            if (gpfi < 10 && o.storeUpcoming.length > 0) {
+            if (gpfi >= 20) {
+              if (o.storeDeals.length > 0) setGamePanelFocusIndex(0);
+              else if (o.storeUpcoming.length > 0) setGamePanelFocusIndex(10);
+            } else if (gpfi < 10 && o.storeUpcoming.length > 0) {
               const targetCol = Math.min(gpfi, Math.min(o.storeUpcoming.length, 10) - 1);
               setGamePanelFocusIndex(10 + targetCol);
             }
@@ -1036,19 +1062,19 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
           }
         } else if (fa === 'game_panel') {
           if (activeItem?.id === '5') {
-            if (gpfi === 20) {
-              if (o.storeUpcoming.length > 0) {
-                setGamePanelFocusIndex(10);
-              } else {
-                setGamePanelFocusIndex(0);
-              }
-            } else if (gpfi >= 10 && gpfi < 20) {
-              const col = gpfi - 10;
-              const targetCol = Math.min(col, o.storeDeals.length - 1);
-              setGamePanelFocusIndex(targetCol);
-            } else if (gpfi < 10) {
+            if (gpfi >= 20) {
               setFocusArea('main_carousel');
               setFocusIndex(ai);
+            } else if (gpfi >= 10 && gpfi < 20) {
+              if (o.storeDeals.length > 0) {
+                const col = gpfi - 10;
+                const targetCol = Math.min(col, o.storeDeals.length - 1);
+                setGamePanelFocusIndex(targetCol);
+              } else {
+                setGamePanelFocusIndex(20);
+              }
+            } else if (gpfi < 10) {
+              setGamePanelFocusIndex(20);
             }
           } else {
             if (gpfi === 0 || gpfi === 1) {
@@ -1156,7 +1182,14 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
         }
         if (fa === 'game_panel') {
           if (activeItem?.id === '5') {
-            if (gpfi < 10) {
+            if (gpfi >= 20 && gpfi <= 24) {
+              o.storePanelRef?.current?.selectTabIndex(gpfi - 20);
+              setGamePanelFocusIndex(gpfi);
+            } else if (gpfi === 25) {
+              o.storePanelRef?.current?.focusSearch();
+            } else if (gpfi === 26) {
+              o.storePanelRef?.current?.openDownloads();
+            } else if (gpfi < 10) {
               const deal = o.storeDeals[gpfi];
               if (deal) {
                 if (o.onOpenStoreItem) o.onOpenStoreItem(deal);
@@ -1168,9 +1201,6 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
                 if (o.onOpenStoreItem) o.onOpenStoreItem(item);
                 else if (item.url) Linking.openURL(item.url);
               }
-            } else if (gpfi === 20) {
-              if (o.onOpenStoreSources) o.onOpenStoreSources();
-              else Linking.openURL('https://store.playstation.com');
             }
           } else {
             if (gpfi === 0) {
@@ -1254,7 +1284,11 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
               setFocusIndex(firstVisible);
               return;
             }
-            if (item.id === '5') return;
+            if (item.id === '5') {
+              setFocusArea('game_panel');
+              setGamePanelFocusIndex(o.storeDeals.length > 0 ? 0 : o.storeUpcoming.length > 0 ? 10 : 20);
+              return;
+            }
             if (item.isFolder || item.isGrid) { o.setFavoritesVisible(true); return; }
             if (item.isLastPlayed) {
               if (o.lastPlayedGame && o.lastPlayedGame.id !== '1' && o.lastPlayedGame.id !== '5') {
@@ -1282,6 +1316,13 @@ export function useFocusNavigation(options: UseFocusNavigationOptions): UseFocus
           setLibraryGridFocusIndex(0);
           setLibraryTabsFocused(false);
           setLibraryFilterFocused(false);
+          return;
+        }
+        if (fa === 'game_panel' && activeItem?.id === '5') {
+          soundService.playTab();
+          const direction = (e.key === 'q' || e.key === 'Q') ? -1 : 1;
+          o.storePanelRef?.current?.cycleTab(direction);
+          if (gpfi < 20) setGamePanelFocusIndex(0);
           return;
         }
         soundService.playTab();

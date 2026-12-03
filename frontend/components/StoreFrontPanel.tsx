@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Platform,
   ScrollView,
@@ -21,6 +21,13 @@ import { useTranslation } from '@/contexts/LanguageContext';
 import { useAnimClockReady, useLauncherSettled } from '@/hooks/useLauncherSettled';
 import { useStoreDownloads } from '@/hooks/useStoreDownloads';
 import StoreGameDetailModal from './StoreGameDetailModal';
+
+export interface StoreFrontPanelHandle {
+  cycleTab: (dir: -1 | 1) => void;
+  selectTabIndex: (idx: number) => void;
+  focusSearch: () => void;
+  openDownloads: () => void;
+}
 
 interface StoreFrontPanelProps {
   windowWidth: number;
@@ -117,7 +124,7 @@ const SPINNING_CSS = `
 }
 `;
 
-export const StoreFrontPanel = ({
+export const StoreFrontPanel = forwardRef<StoreFrontPanelHandle, StoreFrontPanelProps>(({
   windowWidth,
   windowHeight,
   gameInfoPanelStyle,
@@ -133,9 +140,10 @@ export const StoreFrontPanel = ({
   onFocusedItemChange,
   onCatalogRowsChange,
   onModalOpenChange,
-}: StoreFrontPanelProps) => {
+}, ref) => {
   const primaryScrollRef = useRef<ScrollView>(null);
   const secondaryScrollRef = useRef<ScrollView>(null);
+  const searchInputRef = useRef<TextInput>(null);
   const { t } = useTranslation();
   const { activeDownloads } = useStoreDownloads();
 
@@ -143,6 +151,32 @@ export const StoreFrontPanel = ({
   const [activeTab, setActiveTab] = useState<StoreTabId>('discover');
   const [searchText, setSearchText] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
+
+  useImperativeHandle(ref, () => ({
+    cycleTab: (dir: -1 | 1) => {
+      setSearchText('');
+      setDebouncedQuery('');
+      setActiveTab((prev) => {
+        const idx = STORE_TABS.findIndex((tb) => tb.id === prev);
+        const baseIdx = idx >= 0 ? idx : 0;
+        const nextIdx = (baseIdx + dir + STORE_TABS.length) % STORE_TABS.length;
+        return STORE_TABS[nextIdx].id;
+      });
+    },
+    selectTabIndex: (idx: number) => {
+      const tb = STORE_TABS[idx];
+      if (!tb) return;
+      setSearchText('');
+      setDebouncedQuery('');
+      setActiveTab(tb.id);
+    },
+    focusSearch: () => {
+      searchInputRef.current?.focus();
+    },
+    openDownloads: () => {
+      onOpenDownloads?.();
+    },
+  }), [onOpenDownloads]);
   const [catalogFeatured, setCatalogFeatured] = useState<StoreCatalogItem[] | null>(null);
   const [catalogSecondary, setCatalogSecondary] = useState<StoreCatalogItem[] | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
@@ -414,8 +448,9 @@ export const StoreFrontPanel = ({
         {/* Barra PS5 de categorías, búsqueda y fuentes estilo Hydra */}
         <View style={[styles.toolbarRow, { marginBottom: s(18), gap: s(10), paddingRight: s(60) }]}>
           <View style={[styles.tabsRow, { gap: s(8) }]}>
-            {STORE_TABS.map((tab) => {
+            {STORE_TABS.map((tab, tabIdx) => {
               const isActive = activeTab === tab.id && !debouncedQuery;
+              const isCtrlFocused = focusArea === 'game_panel' && gamePanelFocusIndex === 20 + tabIdx;
               return (
                 <TouchableOpacity
                   key={tab.id}
@@ -424,7 +459,12 @@ export const StoreFrontPanel = ({
                     setDebouncedQuery('');
                     setActiveTab(tab.id);
                   }}
-                  style={[styles.tabPill, isActive && styles.tabPillActive, { paddingHorizontal: s(14), paddingVertical: s(7) }]}
+                  style={[
+                    styles.tabPill,
+                    isActive && styles.tabPillActive,
+                    isCtrlFocused && styles.toolbarItemFocused,
+                    { paddingHorizontal: s(14), paddingVertical: s(7) },
+                  ]}
                 >
                   <Ionicons
                     name={tab.icon}
@@ -440,9 +480,16 @@ export const StoreFrontPanel = ({
           </View>
 
           <View style={[styles.rightToolbar, { gap: s(10) }]}>
-            <View style={[styles.searchBox, { width: s(260), height: s(36), paddingHorizontal: s(12) }]}>
+            <View
+              style={[
+                styles.searchBox,
+                focusArea === 'game_panel' && gamePanelFocusIndex === 25 && styles.toolbarItemFocused,
+                { width: s(260), height: s(36), paddingHorizontal: s(12) },
+              ]}
+            >
               <Ionicons name="search" size={s(15)} color="rgba(255,255,255,0.55)" />
               <TextInput
+                ref={searchInputRef}
                 value={searchText}
                 onChangeText={setSearchText}
                 placeholder="Search store..."
@@ -459,7 +506,11 @@ export const StoreFrontPanel = ({
             {onOpenDownloads ? (
               <TouchableOpacity
                 onPress={onOpenDownloads}
-                style={[styles.sourcesBtn, { height: s(36), paddingHorizontal: s(14) }]}
+                style={[
+                  styles.sourcesBtn,
+                  focusArea === 'game_panel' && gamePanelFocusIndex === 26 && styles.toolbarItemFocused,
+                  { height: s(36), paddingHorizontal: s(14) },
+                ]}
               >
                 <Ionicons name="cloud-download-outline" size={s(15)} color="#FFF" />
                 <Text style={[styles.sourcesBtnText, { fontSize: s(13) }]}>
@@ -529,7 +580,7 @@ export const StoreFrontPanel = ({
       />
     </Animated.View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   container: {
@@ -599,6 +650,11 @@ const styles = StyleSheet.create({
     color: '#FFF',
     fontFamily: 'SSTMedium',
   },
+  toolbarItemFocused: {
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    transform: [{ scale: 1.04 }],
+  } as any,
   sectionTitle: {
     color: '#FFFFFF',
     fontFamily: 'SSTLight',

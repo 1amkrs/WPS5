@@ -49,7 +49,7 @@ import MediaGalleryView from '@/components/MediaGalleryView';
 import { OnlineUserFullProfile } from '@/components/OnlineUserFullProfile';
 import SearchView from '@/components/SearchView';
 import SettingsView, { SettingsScreenType } from '@/components/SettingsView';
-import StoreFrontPanel from '@/components/StoreFrontPanel';
+import StoreFrontPanel, { type StoreFrontPanelHandle } from '@/components/StoreFrontPanel';
 import type { StoreCatalogItem } from '@/services/storeCatalogService';
 import ThemeCharacterOverlay from '@/components/ThemeCharacterOverlay';
 import TrophiesView from '@/components/TrophiesView';
@@ -506,6 +506,7 @@ export default function ConsoleHome() {
 
   // States for new UI features (WPS5 UI Expansion)
   const libraryGridRef = useRef<LibraryGridHandle>(null);
+  const storePanelRef = useRef<StoreFrontPanelHandle>(null);
   const welcomeWidgetsRef = useRef<WelcomeWidgetsHandle>(null);
 
   // -- useSteamSync: estados de Steam, Epic y Xbox ---------------------------
@@ -876,6 +877,7 @@ export default function ConsoleHome() {
     newsScrollRef,
     widgetScrollRef,
     libraryGridRef,
+    storePanelRef,
     systemNavLevel,
     systemNavMaxCardIndex,
     profileMenuFocusIndex,
@@ -3389,6 +3391,7 @@ export default function ConsoleHome() {
               )
             ) : activeItem?.id === '5' ? (
               <StoreFrontPanel
+                ref={storePanelRef}
                 windowWidth={windowWidth}
                 windowHeight={windowHeight}
                 gameInfoPanelStyle={gameInfoPanelStyle}

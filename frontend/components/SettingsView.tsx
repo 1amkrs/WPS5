@@ -1299,6 +1299,9 @@ export default function SettingsView({
             }
             soundService.playActivation?.();
           }
+        } else if (accessibilityLeftIndex === 10) {
+          // Store & Downloads section handles its own right-column focus navigation
+          return;
         } else {
           if (e.key === 'ArrowLeft') {
             e.preventDefault();
@@ -3003,7 +3006,12 @@ export default function SettingsView({
             )}
 
             {accessibilityLeftIndex === 10 && (
-              <StoreSettingsSection s={s} styles={styles} />
+              <StoreSettingsSection
+                s={s}
+                styles={styles}
+                isFocused={accessibilityFocusArea === 'right'}
+                onExitRight={() => setAccessibilityFocusArea('left')}
+              />
             )}
           </View>
         </View>

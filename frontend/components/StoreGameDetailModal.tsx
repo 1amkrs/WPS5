@@ -57,6 +57,9 @@ export default function StoreGameDetailModal({
   const [selectedScreenshot, setSelectedScreenshot] = useState<string | null>(null);
   const [playingMovieUrl, setPlayingMovieUrl] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
+  const [focusZone, setFocusZone] = useState<'hero' | 'mirrors'>('hero');
+  const [heroFocusIdx, setHeroFocusIdx] = useState(0);
+  const [mirrorFocusIdx, setMirrorFocusIdx] = useState(0);
 
   const { startDownload } = useStoreDownloads();
 
@@ -72,6 +75,9 @@ export default function StoreGameDetailModal({
     setSelectedScreenshot(null);
     setPlayingMovieUrl(null);
     setLogoFailed(false);
+    setFocusZone('hero');
+    setHeroFocusIdx(0);
+    setMirrorFocusIdx(0);
     setWishlisted(isInStoreWishlist(item));
 
     let cancelled = false;
@@ -93,40 +99,35 @@ export default function StoreGameDetailModal({
     };
   }, [visible, item, language]);
 
-  useEffect(() => {
-    if (!visible || Platform.OS !== 'web') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === 'Backspace') {
-        if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (playingMovieUrl) {
-          setPlayingMovieUrl(null);
-        } else if (selectedScreenshot) {
-          setSelectedScreenshot(null);
-        } else if (showDownloadPicker) {
-          setShowDownloadPicker(false);
-        } else {
-          soundService.playBack?.();
-          onClose();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [visible, onClose, playingMovieUrl, selectedScreenshot, showDownloadPicker]);
+  const bgUri = item ? (details?.backgroundImage || item.backgroundImage || item.image) : '';
+  const logoUri = item ? ((!logoFailed && (details?.logo || item.logo)) || null) : null;
+  const displayPrice = item ? (details?.price || item.price) : '';
+  const displayOriginal = item ? (details?.originalPrice || item.originalPrice) : undefined;
+  const discount = item ? (details?.discountPercent ?? item.discountPercent) : undefined;
+  const steamAppId = item ? (details?.steamAppId ?? item.steamAppId) : undefined;
+  const officialUrl = item ? (details?.url || item.url) : undefined;
 
-  if (!visible || !item) return null;
+  const totalUriCount = sourceMatches.reduce((acc, m) => acc + (m.uris?.length || 0), 0);
+  const primaryMatch = sourceMatches[0] || null;
+  const primaryUri = primaryMatch
+    ? (primaryMatch.uris.find((u) => /^https?:\/\//i.test(u)) || primaryMatch.uris[0] || null)
+    : null;
 
-  const bgUri = details?.backgroundImage || item.backgroundImage || item.image;
-  const logoUri = (!logoFailed && (details?.logo || item.logo)) || null;
-  const displayPrice = details?.price || item.price;
-  const displayOriginal = details?.originalPrice || item.originalPrice;
-  const discount = details?.discountPercent ?? item.discountPercent;
-  const steamAppId = details?.steamAppId ?? item.steamAppId;
-  const officialUrl = details?.url || item.url;
+  const flatMirrors: Array<{ match: MatchedSourceOption; uri: string }> = [];
+  for (const m of sourceMatches) {
+    for (const uri of m.uris.slice(0, 3)) {
+      flatMirrors.push({ match: m, uri });
+    }
+  }
+
+  const heroActions: Array<'quick' | 'mirrors' | 'steam' | 'store' | 'wishlist'> = ['quick'];
+  if (totalUriCount > 1) heroActions.push('mirrors');
+  if (steamAppId) heroActions.push('steam');
+  if (officialUrl) heroActions.push('store');
+  heroActions.push('wishlist');
 
   const handleToggleWishlist = () => {
+    if (!item) return;
     const res = toggleStoreWishlist(item);
     setWishlisted(res.added);
     soundService.playActivation?.();
@@ -142,6 +143,7 @@ export default function StoreGameDetailModal({
   };
 
   const handleStartSourceUri = async (match: MatchedSourceOption, uri: string) => {
+    if (!item) return;
     if (/^https?:\/\//i.test(uri)) {
       const res = await startDownload({
         title: details?.title || item.title,
@@ -180,12 +182,6 @@ export default function StoreGameDetailModal({
     Linking.openURL(uri).catch(() => {});
   };
 
-  const totalUriCount = sourceMatches.reduce((acc, m) => acc + (m.uris?.length || 0), 0);
-  const primaryMatch = sourceMatches[0] || null;
-  const primaryUri = primaryMatch
-    ? (primaryMatch.uris.find((u) => /^https?:\/\//i.test(u)) || primaryMatch.uris[0] || null)
-    : null;
-
   const handleQuickDownload = () => {
     if (primaryMatch && primaryUri) {
       handleStartSourceUri(primaryMatch, primaryUri);
@@ -194,6 +190,101 @@ export default function StoreGameDetailModal({
       onOpenStoreSettings();
     }
   };
+
+  useEffect(() => {
+    if (!visible || Platform.OS !== 'web') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+
+      if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'b' || e.key === 'B') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (playingMovieUrl) {
+          setPlayingMovieUrl(null);
+        } else if (selectedScreenshot) {
+          setSelectedScreenshot(null);
+        } else if (showDownloadPicker) {
+          setShowDownloadPicker(false);
+          setFocusZone('hero');
+        } else {
+          soundService.playBack?.();
+          onClose();
+        }
+        return;
+      }
+
+      if (playingMovieUrl || selectedScreenshot) return;
+
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (focusZone === 'mirrors' && flatMirrors.length > 0) {
+          setMirrorFocusIdx((prev) => Math.min(prev + 1, flatMirrors.length - 1));
+        } else {
+          setHeroFocusIdx((prev) => Math.min(prev + 1, heroActions.length - 1));
+        }
+        soundService.playNavigation?.();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (focusZone === 'mirrors' && flatMirrors.length > 0) {
+          setMirrorFocusIdx((prev) => Math.max(prev - 1, 0));
+        } else {
+          setHeroFocusIdx((prev) => Math.max(prev - 1, 0));
+        }
+        soundService.playNavigation?.();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (focusZone === 'hero' && showDownloadPicker && flatMirrors.length > 0) {
+          setFocusZone('mirrors');
+          setMirrorFocusIdx(0);
+          soundService.playNavigation?.();
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (focusZone === 'mirrors') {
+          setFocusZone('hero');
+          soundService.playNavigation?.();
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (focusZone === 'mirrors' && flatMirrors[mirrorFocusIdx]) {
+          const picked = flatMirrors[mirrorFocusIdx];
+          handleStartSourceUri(picked.match, picked.uri);
+          return;
+        }
+        const action = heroActions[heroFocusIdx] || 'quick';
+        if (action === 'quick') handleQuickDownload();
+        else if (action === 'mirrors') {
+          setShowDownloadPicker((v) => !v);
+          soundService.playActivation?.();
+        } else if (action === 'steam') handleInstallSteam();
+        else if (action === 'store' && officialUrl) {
+          soundService.playActivation?.();
+          Linking.openURL(officialUrl);
+        } else if (action === 'wishlist') handleToggleWishlist();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    visible,
+    onClose,
+    playingMovieUrl,
+    selectedScreenshot,
+    showDownloadPicker,
+    focusZone,
+    heroFocusIdx,
+    mirrorFocusIdx,
+    heroActions.length,
+    flatMirrors.length,
+    officialUrl,
+  ]);
+
+  if (!visible || !item) return null;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -225,7 +316,13 @@ export default function StoreGameDetailModal({
                 <Text style={[styles.metaScoreText, { fontSize: s(13) }]}>Metacritic {details.metacritic}</Text>
               </View>
             ) : null}
-            <TouchableOpacity style={styles.wishlistBtn} onPress={handleToggleWishlist}>
+            <TouchableOpacity
+              style={[
+                styles.wishlistBtn,
+                focusZone === 'hero' && heroActions[heroFocusIdx] === 'wishlist' && styles.ctaFocused,
+              ]}
+              onPress={handleToggleWishlist}
+            >
               <Ionicons
                 name={wishlisted ? 'heart' : 'heart-outline'}
                 size={s(20)}
@@ -301,7 +398,13 @@ export default function StoreGameDetailModal({
               </View>
 
               <View style={styles.buttonsRow}>
-                <TouchableOpacity style={styles.primaryCta} onPress={handleQuickDownload}>
+                <TouchableOpacity
+                  style={[
+                    styles.primaryCta,
+                    focusZone === 'hero' && heroActions[heroFocusIdx] === 'quick' && styles.primaryCtaFocused,
+                  ]}
+                  onPress={handleQuickDownload}
+                >
                   <Ionicons name="download-outline" size={s(18)} color="#0A0E1A" />
                   <Text style={[styles.primaryCtaText, { fontSize: s(15) }]}>
                     {primaryMatch ? 'Download' : 'Set Sources in Settings'}
@@ -310,7 +413,10 @@ export default function StoreGameDetailModal({
 
                 {totalUriCount > 1 ? (
                   <TouchableOpacity
-                    style={styles.secondaryCta}
+                    style={[
+                      styles.secondaryCta,
+                      focusZone === 'hero' && heroActions[heroFocusIdx] === 'mirrors' && styles.ctaFocused,
+                    ]}
                     onPress={() => setShowDownloadPicker((v) => !v)}
                   >
                     <Ionicons name="layers-outline" size={s(17)} color="#FFF" />
@@ -321,7 +427,13 @@ export default function StoreGameDetailModal({
                 ) : null}
 
                 {steamAppId ? (
-                  <TouchableOpacity style={styles.secondaryCta} onPress={handleInstallSteam}>
+                  <TouchableOpacity
+                    style={[
+                      styles.secondaryCta,
+                      focusZone === 'hero' && heroActions[heroFocusIdx] === 'steam' && styles.ctaFocused,
+                    ]}
+                    onPress={handleInstallSteam}
+                  >
                     <Ionicons name="logo-steam" size={s(17)} color="#FFF" />
                     <Text style={[styles.secondaryCtaText, { fontSize: s(14) }]}>Install via Steam</Text>
                   </TouchableOpacity>
@@ -329,7 +441,10 @@ export default function StoreGameDetailModal({
 
                 {officialUrl ? (
                   <TouchableOpacity
-                    style={styles.secondaryCta}
+                    style={[
+                      styles.secondaryCta,
+                      focusZone === 'hero' && heroActions[heroFocusIdx] === 'store' && styles.ctaFocused,
+                    ]}
                     onPress={() => Linking.openURL(officialUrl)}
                   >
                     <Ionicons name="open-outline" size={s(17)} color="#FFF" />
@@ -371,10 +486,12 @@ export default function StoreGameDetailModal({
                   <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
                     {m.uris.slice(0, 3).map((uri, uIdx) => {
                       const isHttp = /^https?:\/\//i.test(uri);
+                      const flatIdx = flatMirrors.findIndex((fm) => fm.match === m && fm.uri === uri);
+                      const isMirrorFocused = focusZone === 'mirrors' && flatIdx === mirrorFocusIdx;
                       return (
                         <TouchableOpacity
                           key={uIdx}
-                          style={styles.uriBtn}
+                          style={[styles.uriBtn, isMirrorFocused && styles.primaryCtaFocused]}
                           onPress={() => handleStartSourceUri(m, uri)}
                         >
                           <Ionicons
@@ -566,6 +683,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  ctaFocused: {
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    transform: [{ scale: 1.03 }],
+  } as any,
+  primaryCtaFocused: {
+    borderWidth: 2,
+    borderColor: '#4fc3f7',
+    transform: [{ scale: 1.03 }],
+  } as any,
   heroBlock: {
     maxWidth: 960,
   },
