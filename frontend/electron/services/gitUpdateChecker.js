@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { fetchBufferWithFallback } = require('./networkHelper');
 
 const DEFAULT_OWNER = '1amkrs';
 const DEFAULT_REPO = 'WPS5';
@@ -77,18 +78,17 @@ function readBuildInfo(buildInfoPath) {
 
 async function fetchJsonSafe(url, headers = {}) {
   try {
-    const res = await fetch(url, {
+    const res = await fetchBufferWithFallback(url, {
+      timeoutMs: 8000,
       headers: {
-        'User-Agent': 'WPS5-Launcher',
         Accept: 'application/vnd.github+json',
         ...headers,
       },
-      signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
       return { ok: false, status: res.status, data: null };
     }
-    const data = await res.json();
+    const data = JSON.parse(res.buffer.toString('utf8'));
     return { ok: true, status: res.status, data };
   } catch (err) {
     return { ok: false, status: 0, error: err?.message || 'Fetch error', data: null };

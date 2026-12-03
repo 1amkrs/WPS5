@@ -6,56 +6,32 @@ const http = require('http');
 const https = require('https');
 const { URL } = require('url');
 const { scoreTitleMatch, cleanGameTitle } = require('./titleMatcher');
-
-const BROWSER_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const {
+  BROWSER_USER_AGENT,
+  createDoHLookup,
+  fetchBufferWithFallback,
+  getElectronNet,
+  isRetryableNetworkError,
+} = require('./networkHelper');
 
 function stripBom(text) {
   return String(text || '').replace(/^\uFEFF/, '');
 }
 
 async function fetchJsonManifest(targetUrl) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
-  const headers = {
-    'User-Agent': BROWSER_USER_AGENT,
-    Accept: 'application/json, text/plain, */*',
-    'Accept-Language': 'en-US,en;q=0.9',
-  };
-
-  try {
-    let netFetch = null;
-    try {
-      const electron = require('electron');
-      if (typeof electron?.net?.fetch === 'function') {
-        netFetch = electron.net.fetch;
-      }
-    } catch {
-      // not running inside Electron main process
-    }
-
-    const performFetch = async (fn) => {
-      const res = await fn(targetUrl, { signal: controller.signal, headers });
-      if (!res.ok) {
-        const err = new Error(`Source responded with status ${res.status}`);
-        err.status = res.status;
-        throw err;
-      }
-      const text = await res.text();
-      return JSON.parse(stripBom(text));
-    };
-
-    try {
-      return await performFetch(fetch);
-    } catch (err) {
-      if (netFetch && (err?.status === 403 || !err?.status)) {
-        return await performFetch(netFetch);
-      }
-      throw err;
-    }
-  } finally {
-    clearTimeout(timer);
+  const res = await fetchBufferWithFallback(targetUrl, {
+    timeoutMs: 20000,
+    headers: {
+      Accept: 'application/json, text/plain, */*',
+      'Accept-Language': 'en-US,en;q=0.9',
+    },
+  });
+  if (!res.ok) {
+    const err = new Error(`Source responded with status ${res.status}`);
+    err.status = res.status;
+    throw err;
   }
+  return JSON.parse(stripBom(res.buffer.toString('utf8')));
 }
 
 /**
@@ -391,14 +367,212 @@ class StoreDownloadManager {
     return record;
   }
 
-  _runHttpDownload(record, redirectDepth = 0, activeUrl = null) {
+  _formatDownloadError(err) {
+    const rawMsg = String(err?.message || err || 'Download error');
+    if (rawMsg.includes('49.44.79.236')) {
+      return `${rawMsg} (Blocked by ISP DNS; DoH & Chromium fallbacks also failed)`;
+    }
+    return rawMsg;
+  }
+
+  _failDownload(record, message) {
+    this.activeRequests.delete(record.id);
+    record.status = 'error';
+    record.speedBps = 0;
+    record.error = message;
+    this.saveDownloads(true);
+    this.emit(true);
+  }
+
+  _handleDownloadResponse({
+    record,
+    state,
+    res,
+    targetUrl,
+    existingBytes,
+    redirectDepth,
+    mode,
+    onRedirect,
+    onFallback403,
+  }) {
+    const statusCode = Number(res.statusCode || 0);
+    const locationHeader = res.headers?.location;
+    const redirectLocation = Array.isArray(locationHeader) ? locationHeader[0] : locationHeader;
+    if ([301, 302, 303, 307, 308].includes(statusCode) && redirectLocation) {
+      try { res.resume?.(); } catch { /* ignore */ }
+      const nextUrl = new URL(redirectLocation, targetUrl).toString();
+      onRedirect(nextUrl);
+      return;
+    }
+
+    if (statusCode === 403 && onFallback403) {
+      try { res.resume?.(); } catch { /* ignore */ }
+      onFallback403();
+      return;
+    }
+
+    if (statusCode !== 200 && statusCode !== 206) {
+      try { res.resume?.(); } catch { /* ignore */ }
+      this._failDownload(record, `HTTP ${statusCode}`);
+      return;
+    }
+
+    const ctRaw = res.headers?.['content-type'];
+    const contentType = String(Array.isArray(ctRaw) ? ctRaw[0] : ctRaw || '').toLowerCase();
+    if (existingBytes === 0 && contentType.includes('text/html')) {
+      try { res.resume?.(); } catch { /* ignore */ }
+      this._failDownload(record, 'Web page link — use Open Link to download in browser');
+      return;
+    }
+
+    const cdRaw = res.headers?.['content-disposition'];
+    const contentDisposition = Array.isArray(cdRaw) ? cdRaw[0] : cdRaw;
+    if (existingBytes === 0 && contentDisposition) {
+      const betterName = this.inferFilename(targetUrl, record.title, contentDisposition);
+      if (betterName && betterName !== record.fileName) {
+        record.fileName = betterName;
+        record.destPath = path.join(record.folderPath, betterName);
+      }
+    }
+
+    const clRaw = res.headers?.['content-length'];
+    const contentLen = Number(Array.isArray(clRaw) ? clRaw[0] : clRaw || 0);
+    const isAppend = statusCode === 206 && existingBytes > 0;
+    if (!isAppend && existingBytes > 0) {
+      record.bytesDownloaded = 0;
+    }
+    record.totalBytes = isAppend
+      ? (contentLen > 0 ? existingBytes + contentLen : record.totalBytes)
+      : contentLen;
+
+    const fileStream = fs.createWriteStream(record.destPath, {
+      flags: isAppend ? 'a' : 'w',
+    });
+    state.fileStream = fileStream;
+
+    let speedWindowBytes = 0;
+    let speedWindowStart = Date.now();
+
+    res.on('data', (chunk) => {
+      if (state.abortedByUser) return;
+      const ok = fileStream.write(chunk);
+      if (!ok && typeof res.pause === 'function') res.pause();
+
+      record.bytesDownloaded += chunk.length;
+      speedWindowBytes += chunk.length;
+
+      const elapsed = Date.now() - speedWindowStart;
+      if (elapsed >= 500) {
+        record.speedBps = Math.round((speedWindowBytes * 1000) / elapsed);
+        speedWindowBytes = 0;
+        speedWindowStart = Date.now();
+      }
+      if (record.totalBytes > 0) {
+        record.percent = Math.min(100, Math.round((record.bytesDownloaded / record.totalBytes) * 1000) / 10);
+      }
+      this.emit(false);
+      this.saveDownloads(false);
+    });
+
+    fileStream.on('drain', () => {
+      if (!state.abortedByUser && typeof res.resume === 'function') res.resume();
+    });
+
+    res.on('end', () => {
+      fileStream.end(() => {
+        this.activeRequests.delete(record.id);
+        if (state.abortedByUser) return;
+        record.status = 'completed';
+        record.speedBps = 0;
+        record.percent = 100;
+        if (record.totalBytes <= 0) record.totalBytes = record.bytesDownloaded;
+        record.completedAt = Date.now();
+        this.saveDownloads(true);
+        this.emit(true);
+      });
+    });
+
+    res.on('error', (err) => {
+      try { fileStream.close(); } catch { /* ignore */ }
+      if (state.abortedByUser) {
+        this.activeRequests.delete(record.id);
+        return;
+      }
+      if (mode === 'direct' && isRetryableNetworkError(err)) {
+        this.activeRequests.delete(record.id);
+        console.warn(`[StoreDownloads] Stream interrupted (${err.message}); retrying via DoH...`);
+        this._runHttpDownload(record, redirectDepth, targetUrl, { mode: 'doh' });
+        return;
+      }
+      this._failDownload(record, this._formatDownloadError(err));
+    });
+  }
+
+  _runElectronNetDownload(record, redirectDepth = 0, targetUrl) {
+    const electronNet = getElectronNet();
+    if (!electronNet || typeof electronNet.request !== 'function') {
+      return false;
+    }
+
+    const parsed = new URL(targetUrl);
+    const existingBytes = fs.existsSync(record.destPath) ? fs.statSync(record.destPath).size : 0;
+    record.bytesDownloaded = existingBytes;
+
+    const state = { req: null, fileStream: null, abortedByUser: false };
+    this.activeRequests.set(record.id, state);
+
+    const req = electronNet.request({
+      method: 'GET',
+      url: targetUrl,
+      redirect: 'manual',
+    });
+    req.setHeader('User-Agent', BROWSER_USER_AGENT);
+    req.setHeader('Accept', '*/*');
+    req.setHeader('Accept-Language', 'en-US,en;q=0.9');
+    req.setHeader('Referer', `${parsed.origin}/`);
+    if (existingBytes > 0) {
+      req.setHeader('Range', `bytes=${existingBytes}-`);
+    }
+
+    // Compatible abort alias so pause/cancel works identically with Electron ClientRequest
+    state.req = {
+      destroy: () => {
+        try { req.abort(); } catch { /* ignore */ }
+      },
+    };
+
+    req.on('response', (res) => {
+      this._handleDownloadResponse({
+        record,
+        state,
+        res,
+        targetUrl,
+        existingBytes,
+        redirectDepth,
+        mode: 'electron',
+        onRedirect: (nextUrl) => this._runHttpDownload(record, redirectDepth + 1, nextUrl, { mode: 'electron' }),
+        onFallback403: null,
+      });
+    });
+
+    req.on('error', (err) => {
+      if (state.abortedByUser) {
+        this.activeRequests.delete(record.id);
+        return;
+      }
+      this._failDownload(record, this._formatDownloadError(err));
+    });
+
+    req.end();
+    return true;
+  }
+
+  _runHttpDownload(record, redirectDepth = 0, activeUrl = null, options = {}) {
     const targetUrl = activeUrl || record.url;
-    if (redirectDepth > 5) {
-      record.status = 'error';
-      record.speedBps = 0;
-      record.error = 'Too many redirects';
-      this.saveDownloads(true);
-      this.emit(true);
+    const mode = options.mode || 'direct';
+
+    if (redirectDepth > 6) {
+      this._failDownload(record, 'Too many redirects');
       return;
     }
 
@@ -406,12 +580,12 @@ class StoreDownloadManager {
     try {
       parsed = new URL(targetUrl);
     } catch {
-      record.status = 'error';
-      record.speedBps = 0;
-      record.error = 'Invalid URL';
-      this.saveDownloads(true);
-      this.emit(true);
+      this._failDownload(record, 'Invalid URL');
       return;
+    }
+
+    if (mode === 'electron') {
+      if (this._runElectronNetDownload(record, redirectDepth, targetUrl)) return;
     }
 
     const existingBytes = fs.existsSync(record.destPath) ? fs.statSync(record.destPath).size : 0;
@@ -428,126 +602,64 @@ class StoreDownloadManager {
       headers.Range = `bytes=${existingBytes}-`;
     }
 
+    const reqOptions = {
+      headers,
+      timeout: 30000,
+    };
+    if (options.lookup) {
+      reqOptions.lookup = options.lookup;
+      if (parsed.protocol === 'https:') reqOptions.servername = parsed.hostname;
+    } else if (mode === 'doh') {
+      reqOptions.lookup = createDoHLookup();
+      if (parsed.protocol === 'https:') reqOptions.servername = parsed.hostname;
+    }
+
     const state = { req: null, fileStream: null, abortedByUser: false };
     this.activeRequests.set(record.id, state);
 
-    const req = client.get(targetUrl, { headers }, (res) => {
-      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
-        res.resume();
-        const nextUrl = new URL(res.headers.location, targetUrl).toString();
-        this._runHttpDownload(record, redirectDepth + 1, nextUrl);
-        return;
-      }
-
-      if (res.statusCode !== 200 && res.statusCode !== 206) {
-        res.resume();
-        record.status = 'error';
-        record.speedBps = 0;
-        record.error = `HTTP ${res.statusCode}`;
-        this.activeRequests.delete(record.id);
-        this.saveDownloads(true);
-        this.emit(true);
-        return;
-      }
-
-      const contentType = String(res.headers['content-type'] || '').toLowerCase();
-      if (existingBytes === 0 && contentType.includes('text/html')) {
-        res.resume();
-        record.status = 'error';
-        record.speedBps = 0;
-        record.error = 'Web page link — use Open Link to download in browser';
-        this.activeRequests.delete(record.id);
-        this.saveDownloads(true);
-        this.emit(true);
-        return;
-      }
-
-      // Actualizar nombre real si viene en Content-Disposition (solo antes de escribir)
-      if (existingBytes === 0 && res.headers['content-disposition']) {
-        const betterName = this.inferFilename(targetUrl, record.title, res.headers['content-disposition']);
-        if (betterName && betterName !== record.fileName) {
-          record.fileName = betterName;
-          record.destPath = path.join(record.folderPath, betterName);
-        }
-      }
-
-      const contentLen = Number(res.headers['content-length'] || 0);
-      const isAppend = res.statusCode === 206 && existingBytes > 0;
-      if (!isAppend && existingBytes > 0) {
-        record.bytesDownloaded = 0;
-      }
-      record.totalBytes = isAppend
-        ? (contentLen > 0 ? existingBytes + contentLen : record.totalBytes)
-        : contentLen;
-
-      const fileStream = fs.createWriteStream(record.destPath, {
-        flags: isAppend ? 'a' : 'w',
-      });
-      state.fileStream = fileStream;
-
-      let speedWindowBytes = 0;
-      let speedWindowStart = Date.now();
-
-      res.on('data', (chunk) => {
-        if (state.abortedByUser) return;
-        const ok = fileStream.write(chunk);
-        if (!ok) res.pause();
-
-        record.bytesDownloaded += chunk.length;
-        speedWindowBytes += chunk.length;
-
-        const elapsed = Date.now() - speedWindowStart;
-        if (elapsed >= 500) {
-          record.speedBps = Math.round((speedWindowBytes * 1000) / elapsed);
-          speedWindowBytes = 0;
-          speedWindowStart = Date.now();
-        }
-        if (record.totalBytes > 0) {
-          record.percent = Math.min(100, Math.round((record.bytesDownloaded / record.totalBytes) * 1000) / 10);
-        }
-        this.emit(false);
-        this.saveDownloads(false);
-      });
-
-      fileStream.on('drain', () => {
-        if (!state.abortedByUser) res.resume();
-      });
-
-      res.on('end', () => {
-        fileStream.end(() => {
+    const req = client.get(targetUrl, reqOptions, (res) => {
+      this._handleDownloadResponse({
+        record,
+        state,
+        res,
+        targetUrl,
+        existingBytes,
+        redirectDepth,
+        mode,
+        onRedirect: (nextUrl) =>
+          this._runHttpDownload(record, redirectDepth + 1, nextUrl, {
+            mode: mode === 'doh' ? 'doh' : 'direct',
+            lookup: options.lookup,
+          }),
+        onFallback403: () => {
           this.activeRequests.delete(record.id);
-          if (state.abortedByUser) return;
-          record.status = 'completed';
-          record.speedBps = 0;
-          record.percent = 100;
-          if (record.totalBytes <= 0) record.totalBytes = record.bytesDownloaded;
-          record.completedAt = Date.now();
-          this.saveDownloads(true);
-          this.emit(true);
-        });
-      });
-
-      res.on('error', (err) => {
-        try { fileStream.close(); } catch { /* ignore */ }
-        this.activeRequests.delete(record.id);
-        if (state.abortedByUser) return;
-        record.status = 'error';
-        record.speedBps = 0;
-        record.error = err.message;
-        this.saveDownloads(true);
-        this.emit(true);
+          if (!this._runElectronNetDownload(record, redirectDepth, targetUrl)) {
+            this._failDownload(record, 'HTTP 403');
+          }
+        },
       });
     });
 
     state.req = req;
+    req.on('timeout', () => {
+      req.destroy(Object.assign(new Error('Connection timed out'), { code: 'ETIMEDOUT' }));
+    });
     req.on('error', (err) => {
       this.activeRequests.delete(record.id);
       if (state.abortedByUser) return;
-      record.status = 'error';
-      record.speedBps = 0;
-      record.error = err.message;
-      this.saveDownloads(true);
-      this.emit(true);
+
+      if (mode === 'direct' && isRetryableNetworkError(err)) {
+        console.warn(`[StoreDownloads] Direct download error (${err.message}); retrying via DoH...`);
+        this._runHttpDownload(record, redirectDepth, targetUrl, { mode: 'doh' });
+        return;
+      }
+
+      if (mode === 'doh' && isRetryableNetworkError(err)) {
+        console.warn(`[StoreDownloads] DoH download error (${err.message}); trying Chromium net stack...`);
+        if (this._runElectronNetDownload(record, redirectDepth, targetUrl)) return;
+      }
+
+      this._failDownload(record, this._formatDownloadError(err));
     });
   }
 

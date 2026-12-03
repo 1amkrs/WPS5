@@ -38,6 +38,7 @@ const gameSessionManager = new GameSessionManager();
 const achievementNotifierService = require('./services/achievementNotifierService.js');
 const StoreDownloadManager = require('./services/downloadManager');
 const { checkGitUpdates } = require('./services/gitUpdateChecker');
+const { fetchBufferWithFallback } = require('./services/networkHelper');
 const {
   buildSearchQueries,
   pickBestMatch,
@@ -5127,18 +5128,16 @@ app.whenReady().then(async () => {
         fs.mkdirSync(splashDir, { recursive: true });
       }
 
-      const response = await fetch(url);
+      const response = await fetchBufferWithFallback(url, { timeoutMs: 60000 });
       if (!response.ok) {
-        return { success: false, error: `SteamDeckRepo respondió ${response.status} ${response.statusText}` };
+        return { success: false, error: `SteamDeckRepo responded ${response.status} ${response.statusText}` };
       }
 
-      const arrayBuffer = await response.arrayBuffer();
       const destPath = path.join(splashDir, `${target}.webm`);
 
-      // Escribe primero a un archivo temporal y luego renombra, para no
-      // dejar un .webm a medio escribir si algo falla en el medio.
+      // Write to a temporary file first and rename cleanly on completion.
       const tmpPath = `${destPath}.tmp`;
-      fs.writeFileSync(tmpPath, Buffer.from(arrayBuffer));
+      fs.writeFileSync(tmpPath, response.buffer);
       fs.renameSync(tmpPath, destPath);
 
       return { success: true, path: destPath };
